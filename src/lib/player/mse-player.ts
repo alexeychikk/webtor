@@ -1337,7 +1337,9 @@ export class MsePlayer {
     if (this.remote) return null;
     try {
       const sink = new this.mb.EncodedPacketSink(this.videoTrack);
-      const packet = await sink.getPacket(toSourceTime(this.timeline, t), { metadataOnly: true });
+      const packet = await this.bytes.aside(() =>
+        sink.getPacket(toSourceTime(this.timeline, t), { metadataOnly: true }),
+      );
       return packet ? packet.timestamp - this.timeline.startTime : null;
     } catch {
       return null;

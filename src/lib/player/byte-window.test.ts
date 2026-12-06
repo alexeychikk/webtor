@@ -27,6 +27,22 @@ describe('ByteWindow', () => {
     expect(w.keep(40.5)?.start).toBe(62 * MiB - READ_AHEAD_SLACK);
   });
 
+  it('pins the reads of a lookup aside while they run, and moves nothing with them', async () => {
+    const w = new ByteWindow(0);
+    play(w, 0, 20);
+    const before = w.keep(20);
+    let release = () => {};
+    const lookup = w.aside(async () => {
+      release = w.read(0, 1 * MiB);
+      w.read(500 * MiB, 501 * MiB)();
+    });
+    await lookup;
+    expect(w.keep(20)).toEqual({ start: 0, end: before!.end });
+    release();
+    expect(w.keep(20)).toEqual(before);
+    expect(w.reached).toBe(42 * MiB);
+  });
+
   it('ignores a one-off read further on (Matroska Cues) for the end', () => {
     const w = new ByteWindow(0);
     w.read(1000 * MiB, 1001 * MiB)();
