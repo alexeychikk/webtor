@@ -1199,13 +1199,6 @@ export class MsePlayer {
     if (target !== null) this.video.currentTime = target;
   }
 
-  /**
-   * Media at the playhead that the pipelines already went past is gone (the UA evicted it, which
-   * `ManagedMediaSource` may do, e.g. all of it while the tab is in the background; see
-   * `bufferedchange`): nothing would ever fill it, so restart there (`bufferLost`). Once per
-   * position, until the page comes back from the background (`afterBackground`).
-   */
-  private holeRestartAt = NaN;
   /** `renderWatch` state; see `checkFrozen`. */
   private renderMark: RenderMark | null = null;
   /** Frames counted by `requestVideoFrameCallback`. */
@@ -1220,14 +1213,20 @@ export class MsePlayer {
   private checkingFrozen = false;
   /** e2e: this player's frame count never moves (`webtor:freeze-frames`). */
   private freezeFrames = false;
-  private recoverHole(): boolean {
-    if (this.destroyed || this.video.seeking || this.restarting) return false;
+  private holeRestartAt = NaN;
+  /**
+   * Media at the playhead that the pipelines already went past is gone (the UA evicted it, which
+   * `ManagedMediaSource` may do, e.g. all of it while the tab is in the background; see
+   * `bufferedchange`): nothing would ever fill it, so restart there (`bufferLost`). Once per
+   * position, until the page comes back from the background (`afterBackground`).
+   */
+  private recoverHole() {
+    if (this.destroyed || this.video.seeking || this.restarting) return;
     const t = this.video.currentTime;
-    if (!this.pipelines.some((p) => !p.remote && bufferLost(p.sb.buffered, t, p))) return false;
-    if (Math.abs(t - this.holeRestartAt) < 1) return false;
+    if (!this.pipelines.some((p) => bufferLost(p.sb.buffered, t, p))) return;
+    if (Math.abs(t - this.holeRestartAt) < 1) return;
     this.holeRestartAt = t;
     void this.restartAt(t);
-    return true;
   }
 
   /**
