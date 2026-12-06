@@ -224,3 +224,12 @@ export function renderWatch(
   }
   return { mark, frozen: s.time - mark.time >= FROZEN_AFTER_S };
 }
+
+/**
+ * A frozen-looking picture (`renderWatch`) that is one long frame (variable frame rate: a still
+ * held for seconds): the frame at the playhead starts at `frameStart` (element time; null =
+ * unknown), at or before where the count last moved (`markTime`), so no new frame was due.
+ */
+export function heldFrame(markTime: number, frameStart: number | null): boolean {
+  return frameStart !== null && frameStart <= markTime + 0.05;
+}

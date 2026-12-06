@@ -13,11 +13,11 @@ const src = (page: Page) => video(page).evaluate((v: HTMLVideoElement) => v.src)
 const frames = (page: Page) =>
   video(page).evaluate((v: HTMLVideoElement) => v.getVideoPlaybackQuality().totalVideoFrames);
 
-async function open(page: Page) {
+async function open(page: Page, playedTo = 3) {
   const magnet = await fixtureMagnet('resume');
   await page.goto(`./#magnet=${encodeURIComponent(magnet)}`);
   await expect(page.getByTestId('status')).toContainText('movie.mkv');
-  await expect.poll(() => currentTime(page), { timeout: 30_000 }).toBeGreaterThan(3);
+  await expect.poll(() => currentTime(page), { timeout: 30_000 }).toBeGreaterThan(playedTo);
 }
 
 async function setVisible(page: Page, visible: boolean) {
@@ -126,7 +126,8 @@ test('media evicted in the background is appended again, and play goes on', asyn
 
 test('a frozen picture opens the file again at the playhead, and it plays on', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('webtor:freeze-frames', '1'));
-  await open(page);
+  // Before the watchdog's 2 s.
+  await open(page, 0.2);
   const before = await src(page);
   await expect.poll(() => src(page), { timeout: 20_000 }).not.toBe(before);
   // Reopened where it froze (at least 2 s in), not at the start.

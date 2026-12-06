@@ -43,7 +43,7 @@ pnpm test           # vitest unit tests (src/**/*.test.ts)
 pnpm test:e2e       # playwright: builds, serves on :4173, starts e2e fixture server (:9000, :8000)
                     #   and the relay stack (:9100, relay :7882; needs Go, first build is slow).
                     #   Projects: chromium runs every spec; firefox runs smoke.spec.ts, webkit smoke + seek-end + seek-tail + start-stress
-                    #   + piece-window + seek-downloaded + seek-quick
+                    #   + piece-window + seek-downloaded + seek-quick + background
                     #   (`--project=chromium` to skip them; `playwright install firefox webkit` once)
 pnpm format         # prettier (CI runs format:check)
 pnpm build          # → dist/
@@ -529,6 +529,20 @@ k − startTime`, seeks look up the keyframe at `t + startTime`. Small holes in 
   removed SourceBuffers first: `fail()` takes the decode path while `video.error` is DECODE (waits
   ≤ 1 s for it on a closed MediaSource). `e2e/seek-quick.spec.ts`: quick streaks, and recovery from
   an error raised on the element, with and without the MediaSource closed first.
+- **Back from the background (ADR 0003 "Background").** On `visibilitychange` to visible and a
+  persisted `pageshow`, the controller's `afterBackground` asks `MsePlayer.afterBackground()`: a
+  player whose MediaSource closed, `src` changed, element errored or failure was reported is reopened
+  at `player.position()` (`reopenFile`, playing if it was when hidden). Failures while hidden wait for
+  the return (`failWhileAway`); one within `BACK_GRACE_MS` of it reopens once. Long away (60 s) with
+  no peer: the torrent loads again on the file. Media evicted at the playhead that the pipeline went
+  past (`bufferLost`, e.g. a `ManagedMediaSource` emptying a hidden page's buffer) restarts there
+  (`recoverHole`, on `waiting` and on the return). e2e: `e2e/background.spec.ts` (fakes
+  `document.visibilityState`).
+- **Frozen picture (ADR 0003).** `renderWatch` (watchdog.ts): the playhead moving `FROZEN_AFTER_S`
+  (2 s) while playing, visible and with video at the playhead, with no new frame
+  (`totalVideoFrames` + `requestVideoFrameCallback` count; not a long still frame, `heldFrame`) → `onFrozen` → reopen at the playhead
+  (`nextReopen`; only a reopened player that showed frames ends the row), then `playback-failed`.
+  e2e: `localStorage['webtor:freeze-frames'] = n` freezes the next `n` players' frame counts.
 - **A seek during a restart always restarts** (`restarting`, `onSeeking`): until the running restart
   cleared the buffers, `sb.buffered` still shows the media it is about to remove, and a seek "into
   it" was left with nothing (a −5 s right after a +10 s stalled for good).

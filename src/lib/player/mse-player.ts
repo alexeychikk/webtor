@@ -71,7 +71,7 @@ import { PlaybackError, type PlaybackErrorCode } from './errors';
 import { hdrFormatOf, type HdrFormat } from './hdr';
 import { AAC_FRAME_SAMPLES, silentAacFrame } from './silence';
 import { seekTarget } from './seek';
-import { renderWatch, type RenderMark } from './watchdog';
+import { heldFrame, renderWatch, type RenderMark } from './watchdog';
 import {
   MAX_REMOTE_RESUMES,
   REMOTE_KEYFRAME_INTERVAL_S,
@@ -159,8 +159,9 @@ const START_GATE_MAX_MS = 5000;
 const HELD_SEEK_MAX_MS = 1000;
 
 /**
- * Some player of this page saw the frame count move: the browser counts frames, so a count that
- * stands still means a frozen picture (`checkFrozen`), not a browser that counts none.
+ * Some player of this page counted a frame: the browser counts them, so a count that stands still
+ * means a frozen picture (`checkFrozen`), not a browser that counts none. A browser with
+ * `requestVideoFrameCallback` is trusted from the start: a resume that freezes may show no frame.
  */
 let framesCounted = false;
 
@@ -1209,10 +1210,14 @@ export class MsePlayer {
   private renderMark: RenderMark | null = null;
   /** Frames counted by `requestVideoFrameCallback`. */
   private presentedFrames = 0;
+  /** The browser has `requestVideoFrameCallback` (`presentedFrames` counts). */
+  private frameCallbacks = false;
   /** The frame count moved while playing (`checkFrozen`). */
   private rendered = false;
   /** `onFrozen` was asked (once per player). */
   private frozenAsked = false;
+  /** A frozen-looking picture is being checked against the video's frames (`heldFrame`). */
+  private checkingFrozen = false;
   /** e2e: this player's frame count never moves (`webtor:freeze-frames`). */
   private freezeFrames = false;
   private recoverHole(): boolean {
@@ -1260,7 +1265,7 @@ export class MsePlayer {
     if (this.freezeFrames) return 1;
     const quality = this.video.getVideoPlaybackQuality?.();
     const total = (quality?.totalVideoFrames ?? 0) + this.presentedFrames;
-    if (total > 0) framesCounted = true;
+    if (total > 0 || this.frameCallbacks) framesCounted = true;
     return framesCounted ? total : null;
   }
 
@@ -1271,6 +1276,7 @@ export class MsePlayer {
       cancelVideoFrameCallback?(id: number): void;
     };
     if (typeof v.requestVideoFrameCallback !== 'function') return;
+    this.frameCallbacks = true;
     let id = 0;
     const next = () => {
       if (this.destroyed) return;
@@ -1300,10 +1306,31 @@ export class MsePlayer {
     const { mark, frozen } = renderWatch(prev, { time: t, frames, active });
     if (prev && mark && mark.frames !== prev.frames) this.rendered = true;
     this.renderMark = mark;
-    if (!frozen) return;
-    this.frozenAsked = true;
-    console.warn(`picture frozen at ${t.toFixed(2)} s (${frames} frames)`);
-    this.opts.onFrozen(t, this.rendered);
+    if (!frozen || !mark || this.checkingFrozen) return;
+    this.checkingFrozen = true;
+    void this.frameStartAt(t).then((start) => {
+      this.checkingFrozen = false;
+      if (this.destroyed || this.frozenAsked || this.renderMark !== mark) return;
+      if (heldFrame(mark.time, start)) {
+        this.renderMark = { time: t, frames };
+        return;
+      }
+      this.frozenAsked = true;
+      console.warn(`picture frozen at ${t.toFixed(2)} s (${frames} frames)`);
+      this.opts.onFrozen?.(t, this.rendered);
+    });
+  }
+
+  /** Element time where the video frame shown at `t` starts; null when unknown (`heldFrame`). */
+  private async frameStartAt(t: number): Promise<number | null> {
+    if (this.remote) return null;
+    try {
+      const sink = new this.mb.EncodedPacketSink(this.videoTrack);
+      const packet = await sink.getPacket(toSourceTime(this.timeline, t), { metadataOnly: true });
+      return packet ? packet.timestamp - this.timeline.startTime : null;
+    } catch {
+      return null;
+    }
   }
 
   /** `relay-transcode-slow` once the element starves for video the relay is still converting. */

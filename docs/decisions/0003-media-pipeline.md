@@ -118,6 +118,43 @@ TorrentFile ──ByteSource──▶ Mediabunny Input (CustomSource, ALL_FORMAT
   recover. The test re-runs its steps once on a page of a new context when the page stopped
   answering (`onLivePage`); any other failure still fails it. Not seen on Chromium; Safari plays
   through AVFoundation, not this path.
+- **Background (2026-12-06): check the player when the page comes back.** iPadOS suspends a hidden
+  tab; the owner came back to a player that neither played nor said why. Nothing was logged, so
+  the cases are reasoned from WebKit: the MediaSource closed or detached, the element failed, or a
+  `ManagedMediaSource` evicted the buffer (it may evict any range, all of it for a hidden page). The
+  last one was a dead end in our code: the hole recovery only restarted on a hole _between_ ranges,
+  so with nothing left before the playhead the pipelines (back-pressure satisfied by the media they
+  appended ahead, or done) never appended the playhead's media again and the element waited
+  forever. Now `bufferLost` (buffer.ts) counts any unbuffered playhead (past a small gap) that the
+  pipeline's run started at or before and went past (media after it, or appended through the end
+  beyond it), checked on `waiting` and on the return (`recoverHole`, once per position until the
+  next return). On `visibilitychange` to visible and on a `pageshow` from the back/forward cache
+  the controller asks `MsePlayer.afterBackground()`: a player whose MediaSource closed, whose `src`
+  is no longer its own, whose element has an `error`, or that reported a failure, is opened again
+  at its playhead (`reopenFile`), playing if it was when the page was hidden (a refused autoplay
+  leaves the play button). A player failure while hidden waits for that return instead of the error
+  card, and one within `BACK_GRACE_MS` (5 s) of the return reopens once. Back after
+  `LONG_AWAY_MS` (60 s) with no peer left and the torrent not complete, the torrent is loaded again
+  on the same file (resumed from the saved position): WebRTC peers and web seed connections may
+  not survive a suspension. Not verified on an iPad: e2e fakes the visibility and plays each case
+  (`e2e/background.spec.ts`, Chromium and WebKit).
+- **Frozen picture (2026-12-06): reopen when the frames stop.** After a reload the owner's resumed
+  start played with a still picture and no sound while the time ran on; a few seeks back fixed it.
+  That fits AVFoundation's render synchronizer running its clock with empty renderers: a flush
+  (the resume's seek, which the element runs inside its own load at `loadedmetadata`) whose
+  re-enqueue never came, and a later seek flushes and re-enqueues. Not reproducible off an iPad
+  (Playwright WebKit plays through GStreamer, and its resumed starts play), so the start sequence
+  is unchanged and a watchdog covers it: `renderWatch` (watchdog.ts) sees the playhead move
+  `FROZEN_AFTER_S` (2 s) while playing, visible, not seeking and with video media at the
+  playhead, with the frame count unchanged (`getVideoPlaybackQuality().totalVideoFrames` plus
+  `requestVideoFrameCallback` calls), unless the frame at the playhead began before the count
+  stopped (`heldFrame`: a variable-frame-rate still held for seconds; one packet lookup). `MsePlayer`
+  asks `onFrozen` once; the controller reopens at
+  the playhead, counted like a stuck seek (`nextReopen`, `MAX_REOPENS`), where only a reopened
+  player that showed frames ends the row (its time runs on while frozen), then `playback-failed`
+  with Retry. A count that never moved is trusted only where `requestVideoFrameCallback` exists or
+  a player of the page counted a frame, so a browser that counts nothing never reopens. e2e:
+  `localStorage['webtor:freeze-frames'] = n` freezes the next `n` players' counts.
 - **Video is never transcoded.** Copy when
   `MediaSource.isTypeSupported('video/mp4; codecs="' + await track.getCodecParameterString() + '"')`.
   Otherwise show `unsupported-video-codec`. Real-time software video encoding in a tab is not viable.

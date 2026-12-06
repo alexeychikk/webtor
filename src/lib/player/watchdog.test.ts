@@ -4,6 +4,7 @@ import { playbackErrorMessage } from './errors';
 import {
   DECODE_SPOT_S,
   FROZEN_AFTER_S,
+  heldFrame,
   MAX_REOPENS,
   RELAY_FLOW_MIN,
   RELAY_STATS_MAX_MISSES,
@@ -16,6 +17,7 @@ import {
   renderWatch,
   stalledNotice,
   watchdogNotice,
+  type RenderMark,
 } from './watchdog';
 
 const base = { elapsed: 0, hasMetadata: false, numPeers: 0, starvedFor: 0 };
@@ -203,7 +205,7 @@ describe('stalledNotice', () => {
 describe('renderWatch', () => {
   const at = (time: number, frames: number, active = true) => ({ time, frames, active });
   const run = (samples: ReturnType<typeof at>[]) => {
-    let mark = null;
+    let mark: RenderMark | null = null;
     let frozen = false;
     for (const s of samples) ({ mark, frozen } = renderWatch(mark, s));
     return frozen;
@@ -220,5 +222,14 @@ describe('renderWatch', () => {
   it('starts over when inactive (paused, seeking, hidden) or after a seek back', () => {
     expect(run([at(10, 50), at(11, 50), at(11.5, 50, false), at(12, 50), at(13, 50)])).toBe(false);
     expect(run([at(10, 50), at(11, 50), at(5, 50), at(6.5, 50)])).toBe(false);
+  });
+});
+
+describe('heldFrame', () => {
+  it('is a still frame when the frame at the playhead began before the count stopped', () => {
+    expect(heldFrame(10, 9.5)).toBe(true);
+    expect(heldFrame(10, 10.02)).toBe(true);
+    expect(heldFrame(10, 11.5)).toBe(false);
+    expect(heldFrame(10, null)).toBe(false);
   });
 });
