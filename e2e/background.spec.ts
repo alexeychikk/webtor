@@ -129,7 +129,13 @@ test('a frozen picture opens the file again at the playhead, and it plays on', a
   // Before the watchdog's 2 s.
   await open(page, 0.2);
   const before = await src(page);
-  await expect.poll(() => src(page), { timeout: 20_000 }).not.toBe(before);
+  // Reported (after a seek in place that didn't help): the count went down.
+  await expect
+    .poll(() => page.evaluate(() => localStorage.getItem('webtor:freeze-frames')), {
+      timeout: 20_000,
+    })
+    .toBe('0');
+  await expect.poll(() => src(page)).not.toBe(before);
   // Reopened where it froze (at least 2 s in), not at the start.
   await playsOnFrom(page, 2);
 });

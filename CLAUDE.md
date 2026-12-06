@@ -552,7 +552,7 @@ k − startTime`, seeks look up the keyframe at `t + startTime`. Small holes in 
   (2 s) while playing, visible and with video at the playhead, with no new frame
   (`totalVideoFrames` + `requestVideoFrameCallback` count; not a long still frame, `heldFrame`) → a seek in place, then on the next freeze `onFrozen` → reopen at the playhead
   (`nextReopen`; only a reopened player that showed frames ends the row), then `playback-failed`.
-  e2e: `localStorage['webtor:freeze-frames'] = n` freezes the next `n` players' frame counts.
+  e2e: `localStorage['webtor:freeze-frames'] = n` stops the frame counts until `n` freezes were reported.
 - **A seek during a restart always restarts** (`restarting`, `onSeeking`): until the running restart
   cleared the buffers, `sb.buffered` still shows the media it is about to remove, and a seek "into
   it" was left with nothing (a −5 s right after a +10 s stalled for good).

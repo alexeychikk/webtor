@@ -165,16 +165,21 @@ const HELD_SEEK_MAX_MS = 1000;
  */
 let framesCounted = false;
 
-/** e2e: the next `n` players' frame counts never move (`checkFrozen`); counts itself down. */
-function takeFrozenFrames(): boolean {
+/**
+ * e2e: `localStorage['webtor:freeze-frames'] = n` stops every player's frame count until `n`
+ * frozen pictures were reported (`onFrozen`; each report counts it down).
+ */
+function fakeFrozenFrames(): number {
   try {
-    const n = Number(localStorage.getItem('webtor:freeze-frames')) || 0;
-    if (n <= 0) return false;
-    localStorage.setItem('webtor:freeze-frames', String(n - 1));
-    return true;
+    return Number(localStorage.getItem('webtor:freeze-frames')) || 0;
   } catch {
-    return false;
+    return 0;
   }
+}
+
+function countFakeFrozen() {
+  const n = fakeFrozenFrames();
+  if (n > 0) localStorage.setItem('webtor:freeze-frames', String(n - 1));
 }
 
 /** e2e: 0 lets the small fixtures exercise the piece window (ADR 0012). */
@@ -596,7 +601,6 @@ export class MsePlayer {
         source.size,
       );
       if (avi?.indexMode === 'scan') player.seekLimit = () => avi.seekLimit();
-      player.freezeFrames = takeFrozenFrames();
       const format = await input.getFormat();
       if (avi) player.containerIndex = () => avi.byteTimeIndex();
       else if (format instanceof mb.MatroskaInputFormat) {
@@ -1213,8 +1217,6 @@ export class MsePlayer {
   private frozenSeeked = false;
   /** A frozen-looking picture is being checked against the video's frames (`heldFrame`). */
   private checkingFrozen = false;
-  /** e2e: this player's frame count never moves (`webtor:freeze-frames`). */
-  private freezeFrames = false;
   private holeRestartAt = NaN;
   /**
    * Media at the playhead that the pipelines already went past is gone (the UA evicted it, which
@@ -1263,7 +1265,7 @@ export class MsePlayer {
 
   /** Video frames shown so far (`renderWatch`); null when the browser counts none. */
   private frames(): number | null {
-    if (this.freezeFrames) return 1;
+    if (fakeFrozenFrames() > 0) return 1;
     const quality = this.video.getVideoPlaybackQuality?.();
     const total = (quality?.totalVideoFrames ?? 0) + this.presentedFrames;
     if (total > 0 || this.frameCallbacks) framesCounted = true;
@@ -1328,6 +1330,7 @@ export class MsePlayer {
         return;
       }
       this.frozenAsked = true;
+      countFakeFrozen();
       this.opts.onFrozen?.(t, this.rendered);
     });
   }

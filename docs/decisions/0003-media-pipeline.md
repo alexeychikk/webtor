@@ -155,7 +155,7 @@ TorrentFile ──ByteSource──▶ Mediabunny Input (CustomSource, ALL_FORMAT
   player that showed frames ends the row (its time runs on while frozen), then `playback-failed`
   with Retry. A count that never moved is trusted only where `requestVideoFrameCallback` exists or
   a player of the page counted a frame, so a browser that counts nothing never reopens. e2e:
-  `localStorage['webtor:freeze-frames'] = n` freezes the next `n` players' counts.
+  `localStorage['webtor:freeze-frames'] = n` stops the counts until `n` freezes were reported (`onFrozen`).
 - **Video is never transcoded.** Copy when
   `MediaSource.isTypeSupported('video/mp4; codecs="' + await track.getCodecParameterString() + '"')`.
   Otherwise show `unsupported-video-codec`. Real-time software video encoding in a tab is not viable.
