@@ -540,7 +540,7 @@ k − startTime`, seeks look up the keyframe at `t + startTime`. Small holes in 
   `document.visibilityState`).
 - **Frozen picture (ADR 0003).** `renderWatch` (watchdog.ts): the playhead moving `FROZEN_AFTER_S`
   (2 s) while playing, visible and with video at the playhead, with no new frame
-  (`totalVideoFrames` + `requestVideoFrameCallback` count; not a long still frame, `heldFrame`) → `onFrozen` → reopen at the playhead
+  (`totalVideoFrames` + `requestVideoFrameCallback` count; not a long still frame, `heldFrame`) → a seek in place, then on the next freeze `onFrozen` → reopen at the playhead
   (`nextReopen`; only a reopened player that showed frames ends the row), then `playback-failed`.
   e2e: `localStorage['webtor:freeze-frames'] = n` freezes the next `n` players' frame counts.
 - **A seek during a restart always restarts** (`restarting`, `onSeeking`): until the running restart

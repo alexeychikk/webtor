@@ -138,7 +138,7 @@ TorrentFile ──ByteSource──▶ Mediabunny Input (CustomSource, ALL_FORMAT
   on the same file (resumed from the saved position): WebRTC peers and web seed connections may
   not survive a suspension. Not verified on an iPad: e2e fakes the visibility and plays each case
   (`e2e/background.spec.ts`, Chromium and WebKit).
-- **Frozen picture (2026-12-06): reopen when the frames stop.** After a reload the owner's resumed
+- **Frozen picture (2026-12-06): seek in place, then reopen, when the frames stop.** After a reload the owner's resumed
   start played with a still picture and no sound while the time ran on; a few seeks back fixed it.
   That fits AVFoundation's render synchronizer running its clock with empty renderers: a flush
   (the resume's seek, which the element runs inside its own load at `loadedmetadata`) whose
@@ -149,7 +149,8 @@ TorrentFile ──ByteSource──▶ Mediabunny Input (CustomSource, ALL_FORMAT
   playhead, with the frame count unchanged (`getVideoPlaybackQuality().totalVideoFrames` plus
   `requestVideoFrameCallback` calls), unless the frame at the playhead began before the count
   stopped (`heldFrame`: a variable-frame-rate still held for seconds; one packet lookup). `MsePlayer`
-  asks `onFrozen` once; the controller reopens at
+  first seeks in place (what got the owner's iPad going: a seek flushes and refills the
+  renderers), and if the picture freezes again asks `onFrozen` once; the controller reopens at
   the playhead, counted like a stuck seek (`nextReopen`, `MAX_REOPENS`), where only a reopened
   player that showed frames ends the row (its time runs on while frozen), then `playback-failed`
   with Retry. A count that never moved is trusted only where `requestVideoFrameCallback` exists or

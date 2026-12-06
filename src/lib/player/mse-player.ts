@@ -312,8 +312,8 @@ export interface MsePlayerOptions {
   onDecodeError?(t: number): void;
   /**
    * The picture froze while playing (`renderWatch`: the playhead ran `FROZEN_AFTER_S` with no new
-   * video frame; WebKit/AVFoundation after a resume, ADR 0003 "Frozen picture"): the owner opens the
-   * file again at `t`. `rendered` = this player showed frames before. Asked at most once per player.
+   * video frame; WebKit/AVFoundation after a resume, ADR 0003 "Frozen picture") and a seek in place
+   * didn't help: the owner opens the file again at `t`. `rendered` = this player showed frames before. Asked at most once per player.
    */
   onFrozen?(t: number, rendered: boolean): void;
   /**
@@ -1209,6 +1209,8 @@ export class MsePlayer {
   private rendered = false;
   /** `onFrozen` was asked (once per player). */
   private frozenAsked = false;
+  /** A frozen picture was sought in place once (`checkFrozen`); the next freeze reopens. */
+  private frozenSeeked = false;
   /** A frozen-looking picture is being checked against the video's frames (`heldFrame`). */
   private checkingFrozen = false;
   /** e2e: this player's frame count never moves (`webtor:freeze-frames`). */
@@ -1286,7 +1288,10 @@ export class MsePlayer {
     this.abort.signal.addEventListener('abort', () => v.cancelVideoFrameCallback?.(id));
   }
 
-  /** On `timeupdate`: a frozen picture (`renderWatch`) goes to `onFrozen`, once per player. */
+  /**
+   * On `timeupdate`: a frozen picture (`renderWatch`, not a held frame) is first sought in place
+   * (the element flushes and refills its renderers); frozen again, it goes to `onFrozen`, once.
+   */
   private checkFrozen() {
     if (this.destroyed || this.frozenAsked || !this.opts.onFrozen) return;
     const frames = this.frames();
@@ -1314,8 +1319,15 @@ export class MsePlayer {
         this.renderMark = { time: t, frames };
         return;
       }
-      this.frozenAsked = true;
       console.warn(`picture frozen at ${t.toFixed(2)} s (${frames} frames)`);
+      if (!this.frozenSeeked) {
+        // What got the owner's iPad going again: a seek flushes and refills the renderers.
+        this.frozenSeeked = true;
+        this.renderMark = null;
+        this.video.currentTime = this.video.currentTime;
+        return;
+      }
+      this.frozenAsked = true;
       this.opts.onFrozen?.(t, this.rendered);
     });
   }
