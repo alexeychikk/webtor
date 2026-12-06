@@ -461,10 +461,10 @@
     clearInterval(rewindTimer);
     const v = video;
     if (!v) return;
+    // Pause before the rate goes back: WebKit (GStreamer) plays on after a pause that follows it.
+    if (resume && h.side === 'forward' && h.paused) v.pause();
     if (h.side === 'forward') v.playbackRate = h.rate;
-    if (!resume) return;
-    if (h.side === 'forward' && h.paused) v.pause();
-    if (h.side === 'back' && !h.paused) v.play().catch(() => {});
+    if (resume && h.side === 'back' && !h.paused) v.play().catch(() => {});
   }
 
   $effect(() => {

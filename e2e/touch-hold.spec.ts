@@ -93,7 +93,8 @@ test('a hold on the left rewinds at 2 s per second, then plays on (or stays paus
   page,
 }) => {
   await open(page);
-  await seekTo(page, 20);
+  // Played from the start: the media behind the playhead is buffered (no restarts on the way back).
+  await expect.poll(() => prop(page, 'currentTime'), { timeout: 20_000 }).toBeGreaterThan(7);
   const seeks = await countSeeks(page);
 
   await touch(page, 'pointerdown', 'back');
@@ -101,7 +102,6 @@ test('a hold on the left rewinds at 2 s per second, then plays on (or stays paus
   await expect(overlay(page)).toContainText('2×');
   expect(await prop(page, 'paused')).toBe(true);
   expect(await prop(page, 'playbackRate')).toBe(1);
-  await expect.poll(() => prop(page, 'currentTime')).toBeLessThan(19.9);
   const t0 = await prop(page, 'currentTime');
   await page.waitForTimeout(1500);
   const t1 = await prop(page, 'currentTime');

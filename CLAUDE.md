@@ -407,7 +407,8 @@ activity`: any move, key or touch shows them for `hideDelay` (`auto-hide.ts`: `H
   (450 ms) within `HOLD_MOVE_PX` (10 px) is a hold until its pointer goes up: right = `playbackRate`
   2 (restored on release; paused → plays, pauses again), left = paused rewind, `rewindStep` seeks
   2 s per second held every `REWIND_TICK_MS`, never while `seeking`, down to 0; release plays on if
-  it was playing. A side tap still down after `DOUBLE_TAP_MS` acts on release (`tap-due`), a hold
+  it was playing (WebKit/GStreamer plays on after a `pause()` that follows a rate change, so the release
+  pauses first). A side tap still down after `DOUBLE_TAP_MS` acts on release (`tap-due`), a hold
   drops it; middle and streak taps never hold. Overlay `hold-speed` (`data-side` `back|forward`).
   e2e dispatches touch `PointerEvent`s (`e2e/touch-hold.spec.ts`, chromium + webkit). The screen has
   `touch-action: manipulation`, `-webkit-touch-callout: none`, `user-select: none`.
