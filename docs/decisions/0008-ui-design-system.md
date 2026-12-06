@@ -28,6 +28,17 @@ only the link input, the relay and help remain.
   Fullscreen keeps the ADR 0004 split: the player container where it can go fullscreen (the ASS
   canvas stays over the picture), `webkitEnterFullscreen` on the bare `<video>` on iPhone (native
   fullscreen UI, text subtitles), no fullscreen button where neither exists.
+- **Touch gestures on the picture** (touch and pen; the mouse keeps click = play/pause): a tap
+  toggles the controls, a double-tap on the left/right third seeks ∓5 s in doubling streaks
+  (`touch-seek.ts`), and **press and hold** on a side (`touch-hold.ts`, 450 ms without moving
+  10 px) plays at 2× on the right (`playbackRate`, pitch kept; restored on release, a paused video
+  pauses again) and rewinds on the left. MSE can't play backwards, so the rewind pauses and seeks
+  back 2 s per second held, one seek at a time (the next only once the last is done, so slow seeks
+  make longer steps), down to 0; the release plays on if it was playing. A hold is never a tap: a
+  first side tap still down when the double-tap window ends acts on release, and a hold drops it.
+  The middle third has no hold. An overlay on the held side reads "2×" with ⏪/⏩ while held. The
+  screen suppresses the iOS long-press callout and selection; `contextmenu` from a touch on the
+  video is prevented.
 - **Menus are panels inside the player's screen container**, positioned by us above the control
   bar. Not the Popover API or CSS anchor positioning: the screen element is what goes fullscreen,
   so anything outside it disappears there, and anchor positioning is not in every browser we
