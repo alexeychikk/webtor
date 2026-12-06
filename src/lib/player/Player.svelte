@@ -8,8 +8,10 @@
   import ChevronsRight from '@lucide/svelte/icons/chevrons-right';
   import Copy from '@lucide/svelte/icons/copy';
   import EllipsisVertical from '@lucide/svelte/icons/ellipsis-vertical';
+  import FastForward from '@lucide/svelte/icons/fast-forward';
   import Link from '@lucide/svelte/icons/link';
   import ListVideo from '@lucide/svelte/icons/list-video';
+  import Rewind from '@lucide/svelte/icons/rewind';
   import Users from '@lucide/svelte/icons/users';
   import type { PlaybackErrorCode } from './errors';
   import PlayerStates from './PlayerStates.svelte';
@@ -33,7 +35,18 @@
     SEEK_COALESCE_MS,
     SEEK_STREAK_MS,
     tapZone,
+    type SeekSide,
   } from './touch-seek';
+  import {
+    HOLD_MS,
+    HOLD_RATE,
+    onPress,
+    pressFor,
+    REWIND_TICK_MS,
+    rewindStep,
+    type Press,
+    type PressEvent,
+  } from './touch-hold';
   import { onSkip, SKIP_STREAK_MS, streakLabel, type SeekStreak } from './seek-streak';
   import { provideControlsShown } from '../ui/tooltip-context';
   import type { Flash } from './centre';
@@ -138,14 +151,28 @@
   // touch is activity for `hideDelay` (auto-hide.ts: 5 s windowed; 1 s in fullscreen, 3 s after a
   // touch); the pointer leaving the player or the window ends it at once. On touch a tap on the
   // picture toggles the controls (never play/pause); a double-tap on its sides seeks
-  // (touch-seek.ts). Focus doesn't keep them.
+  // (touch-seek.ts), a hold plays at 2× or rewinds (touch-hold.ts). Focus doesn't keep them.
   let activity = $state(false);
   /** The last activity (for a fullscreen change while it runs): when, and whether a touch. */
   let wokeAt = 0;
   let wokeByTouch = false;
   let pointerOnControls = $state(false);
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
-  const playing = $derived(!media.paused && !media.ended);
+  /**
+   * The running hold (touch-hold.ts): its pointer and side (the overlay), and what its release
+   * restores. A back hold pauses the element; it counts as playing if it was.
+   */
+  let hold = $state<{
+    id: number;
+    side: SeekSide;
+    paused: boolean;
+    rate: number;
+    from: number;
+    at: number;
+  } | null>(null);
+  const playing = $derived(
+    (!media.paused && !media.ended) || (hold?.side === 'back' && !hold.paused),
+  );
   // Menus of the control bar (docs/decisions/0008 §4): one open at a time, and it keeps the
   // controls shown. A panel inside the screen when there is room (or fullscreen), else a sheet.
   type MenuId = 'subtitles' | 'audio' | 'files' | 'stats' | 'share' | 'more';
@@ -383,6 +410,101 @@
     }, SEEK_COALESCE_MS);
   }
 
+  // Press and hold (touch-hold.ts): a first tap on a side is a press; held `HOLD_MS` it becomes a
+  // hold (right: `HOLD_RATE`× speed; left: a rewind in seeks) until the finger goes up. A press
+  // still down when the double-tap window ends keeps its plain tap until it is released.
+  let press: Press | null = null;
+  let holdTimer: ReturnType<typeof setTimeout> | undefined;
+  let rewindTimer: ReturnType<typeof setInterval> | undefined;
+
+  function pressEvent(event: PressEvent) {
+    const pressed = press;
+    const next = onPress(press, event);
+    press = next.press;
+    if (!press) clearTimeout(holdTimer);
+    const action = next.action;
+    if (action.type === 'tap') {
+      taps = NO_TAPS;
+      tapPicture();
+    } else if (action.type === 'hold' && pressed) startHold(action.side, pressed.id);
+  }
+
+  function startHold(side: SeekSide, id: number) {
+    const v = video;
+    clearTimeout(tapTimer);
+    taps = NO_TAPS;
+    if (!v || (side === 'forward' && v.ended)) return;
+    const { paused, playbackRate: rate, currentTime: from } = v;
+    hold = { id, side, paused, rate, from, at: performance.now() };
+    if (side === 'forward') {
+      v.playbackRate = HOLD_RATE;
+      if (paused) v.play().catch(() => {});
+      return;
+    }
+    v.pause();
+    rewindTimer = setInterval(stepRewind, REWIND_TICK_MS);
+  }
+
+  function stepRewind() {
+    const v = video;
+    const h = hold;
+    if (!v || !h) return;
+    const t = rewindStep(h.from, performance.now() - h.at, v.currentTime, v.seeking);
+    if (t !== null) seekVideo(v, t);
+  }
+
+  /** The finger went up: back to the rate, and playing or paused, from before the hold. */
+  function endHold(resume = true) {
+    const h = hold;
+    if (!h) return;
+    hold = null;
+    clearInterval(rewindTimer);
+    const v = video;
+    if (!v) return;
+    if (h.side === 'forward') v.playbackRate = h.rate;
+    if (!resume) return;
+    if (h.side === 'forward' && h.paused) v.pause();
+    if (h.side === 'back' && !h.paused) v.play().catch(() => {});
+  }
+
+  $effect(() => {
+    const move = (e: PointerEvent) => {
+      if (press) pressEvent({ type: 'move', id: e.pointerId, x: e.clientX, y: e.clientY });
+    };
+    const up = (e: PointerEvent) => {
+      if (press) pressEvent({ type: 'up', id: e.pointerId });
+      if (hold?.id === e.pointerId) endHold();
+    };
+    window.addEventListener('pointermove', move, true);
+    window.addEventListener('pointerup', up, true);
+    // A page left mid-hold may never see its finger go up.
+    const leave = () => endHold();
+    window.addEventListener('pointercancel', up, true);
+    window.addEventListener('blur', leave);
+    return () => {
+      window.removeEventListener('pointermove', move, true);
+      window.removeEventListener('pointerup', up, true);
+      window.removeEventListener('pointercancel', up, true);
+      window.removeEventListener('blur', leave);
+    };
+  });
+
+  // Another file (or torrent) ends a hold without playing or pausing anything.
+  $effect(() => {
+    void controller.fileIndex;
+    void controller.magnet;
+    untrack(() => {
+      press = null;
+      clearTimeout(holdTimer);
+      endHold(false);
+    });
+  });
+
+  /** A long press on the picture (touch) opens no menu or callout: it holds. */
+  function onVideoContextMenu(event: MouseEvent) {
+    if (touchLike(lastPointerType)) event.preventDefault();
+  }
+
   function onPictureTap(event: PointerEvent) {
     const rect =
       event.currentTarget instanceof Element ? event.currentTarget.getBoundingClientRect() : null;
@@ -390,17 +512,23 @@
     const next = onTap(taps, zone, performance.now());
     taps = next.state;
     clearTimeout(tapTimer);
+    clearTimeout(holdTimer);
     const action = next.action;
+    press = pressFor(
+      action,
+      zone === 'middle' ? null : zone,
+      event.pointerId,
+      event.clientX,
+      event.clientY,
+    );
+    if (press) holdTimer = setTimeout(() => pressEvent({ type: 'hold-due' }), HOLD_MS);
     if (action.type === 'tap') {
       clearTimeout(streakTimer);
       streak = null;
       tapPicture();
     } else if (action.type === 'wait') {
-      tapTimer = setTimeout(() => {
-        // No second tap: a plain one.
-        taps = NO_TAPS;
-        tapPicture();
-      }, DOUBLE_TAP_MS);
+      // No second tap: a plain one (once released, if the finger is still down).
+      tapTimer = setTimeout(() => pressEvent({ type: 'tap-due' }), DOUBLE_TAP_MS);
     } else {
       queueSeek(action.by);
       const at = performance.now();
@@ -419,10 +547,14 @@
     }
     touch = true;
     pointerOnControls = false;
+    // Another finger during a hold changes nothing.
+    if (hold) return;
     // A tap on a control keeps them; a tap on the picture shows or hides them, or seeks.
     if (seekTapTarget(event.target)) return onPictureTap(event);
     // Anything else ends a waiting first tap (it must not hide the controls after this one).
     clearTimeout(tapTimer);
+    clearTimeout(holdTimer);
+    press = null;
     taps = NO_TAPS;
     if (onControls(event.target)) wake(true);
     else tapPicture();
@@ -475,6 +607,8 @@
     clearTimeout(tapTimer);
     clearTimeout(streakTimer);
     clearTimeout(seekTimer);
+    clearTimeout(holdTimer);
+    clearInterval(rewindTimer);
   });
 
   function togglePlay() {
@@ -740,6 +874,7 @@
       data-quota-hits={controller.buffer?.quotaHits ?? 0}
       playsinline
       onclick={onVideoClick}
+      oncontextmenu={onVideoContextMenu}
     ></video>
     <PlayerControls
       {video}
@@ -795,6 +930,22 @@
             {#if s.side === 'forward'}<ChevronsRight size={28} aria-hidden="true" />{/if}
           </span>
         {/key}
+      </div>
+    {/if}
+    {#if hold}
+      {@const h = hold}
+      <div
+        class="seek-streak {h.side}"
+        data-testid="hold-speed"
+        data-side={h.side}
+        aria-hidden="true"
+        out:fade={{ duration: 200 }}
+      >
+        <span class="seek-streak-label">
+          {#if h.side === 'back'}<Rewind size={24} aria-hidden="true" />{/if}
+          <span>{HOLD_RATE}×</span>
+          {#if h.side === 'forward'}<FastForward size={24} aria-hidden="true" />{/if}
+        </span>
       </div>
     {/if}
     {#if dragging}
@@ -921,6 +1072,14 @@
     -webkit-tap-highlight-color: transparent;
     /* No double-tap zoom (iPad Safari): a double-tap on the picture seeks. */
     touch-action: manipulation;
+    /* No callout or text selection on a long press (iOS): a hold plays at 2× or rewinds. */
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  .screen input {
+    -webkit-user-select: text;
+    user-select: text;
   }
   video {
     display: block;
@@ -1054,7 +1213,7 @@
     align-items: center;
     min-height: min(30rem, 90vh);
   }
-  /* Seek streak (double-tap, ←/→, centre ±5 s): a soft half-disc on that side with the amount (YouTube-like). */
+  /* Seek streak (double-tap, ←/→, centre ±5 s) and hold speed (2×): a soft half-disc on that side (YouTube-like). */
   .seek-streak {
     position: absolute;
     top: 0;
