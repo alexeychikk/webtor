@@ -5,6 +5,7 @@ import {
   endOfStreamIn,
   bufferedAhead,
   bufferedToEnd,
+  bufferLost,
   endLost,
   endSnap,
   endedBefore,
@@ -306,5 +307,37 @@ describe('endSnap', () => {
     expect(endSnap(39.9, NaN)).toBeNull();
     expect(endSnap(39.9, Infinity)).toBeNull();
     expect(endSnap(0.1, 0.2)).toBeNull();
+  });
+});
+
+describe('bufferLost', () => {
+  const run = { from: 2, writtenTo: 30, done: false };
+  it('finds media evicted at the playhead that the run already went past', () => {
+    // Everything up to the playhead evicted (a ManagedMediaSource in the background).
+    expect(bufferLost(toRanges([[20, 40]]), 5, run)).toBe(true);
+    // A hole between ranges.
+    expect(
+      bufferLost(
+        toRanges([
+          [0, 4],
+          [8, 40],
+        ]),
+        5,
+        { ...run, from: 10 },
+      ),
+    ).toBe(true);
+    // All of it evicted after the run appended through the end.
+    expect(bufferLost(toRanges([]), 5, { ...run, done: true })).toBe(true);
+  });
+  it('leaves buffered positions, small gaps and media still on its way alone', () => {
+    expect(bufferLost(toRanges([[0, 40]]), 5, run)).toBe(false);
+    expect(bufferLost(toRanges([[5.4, 40]]), 5, run)).toBe(false);
+    // The run starts after the playhead (nothing was ever appended at it).
+    expect(bufferLost(toRanges([[20, 40]]), 5, { ...run, from: 20 })).toBe(false);
+    // Nothing after the playhead yet: the appends are still coming.
+    expect(bufferLost(toRanges([]), 5, run)).toBe(false);
+    expect(bufferLost(toRanges([[0, 4]]), 5, run)).toBe(false);
+    // Past the end of a track that appended through it.
+    expect(bufferLost(toRanges([]), 35, { ...run, done: true })).toBe(false);
   });
 });

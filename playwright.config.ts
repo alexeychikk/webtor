@@ -44,6 +44,7 @@ export default defineConfig({
         'piece-window.spec.ts',
         'seek-downloaded.spec.ts',
         'seek-quick.spec.ts',
+        'background.spec.ts',
       ],
       use: { ...devices['Desktop Safari'] },
     },

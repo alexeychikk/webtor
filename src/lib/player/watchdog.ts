@@ -185,3 +185,42 @@ export function nextDecodeReopen(
 ): number | null {
   return nextReopen(count, recovered && Math.abs(t - at) > DECODE_SPOT_S);
 }
+
+/** The playhead moving this far (s) without a new video frame is a frozen picture (`renderWatch`). */
+export const FROZEN_AFTER_S = 2;
+
+/** One look at the picture while the element plays (on `timeupdate`). */
+export interface RenderSample {
+  /** Element time. */
+  time: number;
+  /** Video frames the element has shown so far (any counter that only grows). */
+  frames: number;
+  /**
+   * The picture should change: playing, not seeking, the page visible, and the video track has
+   * media at the playhead (a video that ends before the audio shows no new frames, rightly).
+   */
+  active: boolean;
+}
+
+/** Where the frame count last changed: element time and the count then. */
+export interface RenderMark {
+  time: number;
+  frames: number;
+}
+
+/**
+ * The picture froze (WebKit/AVFoundation after a resume: time runs on, nothing is drawn; ADR 0003
+ * "Frozen picture"): the playhead moved `FROZEN_AFTER_S` while active with the frame count still.
+ * Returns the next mark (null while inactive: hidden, paused, seeking restart the watch) and whether
+ * the picture counts as frozen now.
+ */
+export function renderWatch(
+  mark: RenderMark | null,
+  s: RenderSample,
+): { mark: RenderMark | null; frozen: boolean } {
+  if (!s.active) return { mark: null, frozen: false };
+  if (!mark || s.frames !== mark.frames || s.time < mark.time) {
+    return { mark: { time: s.time, frames: s.frames }, frozen: false };
+  }
+  return { mark, frozen: s.time - mark.time >= FROZEN_AFTER_S };
+}
