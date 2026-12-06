@@ -43,7 +43,7 @@ pnpm test           # vitest unit tests (src/**/*.test.ts)
 pnpm test:e2e       # playwright: builds, serves on :4173, starts e2e fixture server (:9000, :8000)
                     #   and the relay stack (:9100, relay :7882; needs Go, first build is slow).
                     #   Projects: chromium runs every spec; firefox runs smoke.spec.ts, webkit smoke + seek-end + seek-tail + start-stress
-                    #   + piece-window + seek-downloaded + seek-quick + background
+                    #   + piece-window + seek-downloaded + seek-quick + touch-hold + background
                     #   (`--project=chromium` to skip them; `playwright install firefox webkit` once)
 pnpm format         # prettier (CI runs format:check)
 pnpm build          # → dist/
@@ -316,6 +316,7 @@ docs/decisions/                ADRs
   `volume` and `fullscreen` (the icon button, `aria-pressed`, `aria-label` "Fullscreen" / "Exit fullscreen"; absent without any fullscreen), `tooltip` (inside an icon button
   while shown), `centre` (`data-state` `loading|buffering|play|pause|replay|none`) with
   `centre-button` and, on touch, `seek-back` / `seek-forward`, `seek-streak` (skip overlay: double-tap, ←/→, centre ±5 s),
+  `hold-speed` (press-and-hold overlay, `data-side`),
   and `ass-canvas` (the JASSUB overlay; exists only while an ASS track is drawn styled). Read its pixels with `drawImage` onto a 2D canvas
   after a paused seek. The video carries `data-audio-codec` (Mediabunny codec fed to MSE: `aac`,
   `opus`…; empty when muted) and `data-audio-track` (the selected `AudioTrackInfo.id`). Polish
@@ -401,7 +402,16 @@ activity`: any move, key or touch shows them for `hideDelay` (`auto-hide.ts`: `H
   `streakLabel`) shows every relative skip, controls shown or not: the double-tap streak's total,
   and ←/→ (auto-repeat too) and the centre ±5 s buttons via `skip` → pure `onSkip`
   (`seek-streak.ts`): same-way skips ≤ `SKIP_STREAK_MS` 1 s apart add up, the other way starts
-  again on its side; it fades after the window. Seek-bar and programmatic seeks show none. The screen has `touch-action: manipulation`.
+  again on its side; it fades after the window. Seek-bar and programmatic seeks show none.
+  **Press and hold** (`touch-hold.ts`, pure `onPress`; ADR 0008): a first side tap held `HOLD_MS`
+  (450 ms) within `HOLD_MOVE_PX` (10 px) is a hold until its pointer goes up: right = `playbackRate`
+  2 (restored on release; paused → plays, pauses again), left = paused rewind, `rewindStep` seeks
+  2 s per second held every `REWIND_TICK_MS`, never while `seeking`, down to 0; release plays on if
+  it was playing (WebKit/GStreamer plays on after a `pause()` that follows a rate change, so the release
+  pauses first). A side tap still down after `DOUBLE_TAP_MS` acts on release (`tap-due`), a hold
+  drops it; middle and streak taps never hold. Overlay `hold-speed` (`data-side` `back|forward`).
+  e2e dispatches touch `PointerEvent`s (`e2e/touch-hold.spec.ts`, chromium + webkit). The screen has
+  `touch-action: manipulation`, `-webkit-touch-callout: none`, `user-select: none`.
   Hidden = opacity 0, then `visibility: hidden` (Playwright `toBeHidden`), no pointer events, `cursor: none`. No "Exit
   fullscreen" text anywhere (aria-label/tooltip only). Click on the picture = play/pause,
   double-click = fullscreen; while paused the centre button covers the middle, so e2e clicks the
