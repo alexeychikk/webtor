@@ -24,6 +24,7 @@ import {
   endSnap,
   EOS_AHEAD_S,
   endOfStreamIn,
+  bufferLost,
   bufferedToEnd,
   END_SLACK_S,
   endedBefore,
@@ -70,6 +71,7 @@ import { PlaybackError, type PlaybackErrorCode } from './errors';
 import { hdrFormatOf, type HdrFormat } from './hdr';
 import { AAC_FRAME_SAMPLES, silentAacFrame } from './silence';
 import { seekTarget } from './seek';
+import { heldFrame, renderWatch, type RenderMark } from './watchdog';
 import {
   MAX_REMOTE_RESUMES,
   REMOTE_KEYFRAME_INTERVAL_S,
@@ -156,6 +158,30 @@ const START_GATE_MAX_MS = 5000;
 /** The longest a seek waits for the element to end (`holdSeek`); the rest is at most `EOS_AHEAD_S`. */
 const HELD_SEEK_MAX_MS = 1000;
 
+/**
+ * Some player of this page counted a frame: the browser counts them, so a count that stands still
+ * means a frozen picture (`checkFrozen`), not a browser that counts none. A browser with
+ * `requestVideoFrameCallback` is trusted from the start: a resume that freezes may show no frame.
+ */
+let framesCounted = false;
+
+/**
+ * e2e: `localStorage['webtor:freeze-frames'] = n` stops every player's frame count until `n`
+ * frozen pictures were reported (`onFrozen`; each report counts it down).
+ */
+function fakeFrozenFrames(): number {
+  try {
+    return Number(localStorage.getItem('webtor:freeze-frames')) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+function countFakeFrozen() {
+  const n = fakeFrozenFrames();
+  if (n > 0) localStorage.setItem('webtor:freeze-frames', String(n - 1));
+}
+
 /** e2e: 0 lets the small fixtures exercise the piece window (ADR 0012). */
 function readSlackBytes(): number | undefined {
   try {
@@ -229,6 +255,8 @@ interface Pipeline {
    * follows `writtenTo` instead. -Infinity when nothing is being replaced.
    */
   replaceUntil: number;
+  /** Element time the current run started at (its first keyframe); see `bufferLost`. */
+  from: number;
   /** `QuotaExceededError` back-pressure (append.ts). */
   quota: QuotaState;
   /**
@@ -287,6 +315,12 @@ export interface MsePlayerOptions {
    * ADR 0003 "Decode errors"). Asked at most once per player; without it the error fails it.
    */
   onDecodeError?(t: number): void;
+  /**
+   * The picture froze while playing (`renderWatch`: the playhead ran `FROZEN_AFTER_S` with no new
+   * video frame; WebKit/AVFoundation after a resume, ADR 0003 "Frozen picture") and a seek in place
+   * didn't help: the owner opens the file again at `t`. `rendered` = this player showed frames before. Asked at most once per player.
+   */
+  onFrozen?(t: number, rendered: boolean): void;
   /**
    * Bytes the piece store may hold (ADR 0012): the ahead target shrinks so that much media at the
    * file's mean rate fits (`aheadWithin`).
@@ -818,6 +852,7 @@ export class MsePlayer {
       end: NaN,
       writtenTo: -Infinity,
       replaceUntil: -Infinity,
+      from: 0,
       quota: newQuotaState(),
       keyframes: [],
     });
@@ -989,9 +1024,11 @@ export class MsePlayer {
       'timeupdate',
       () => {
         if (!this.video.error) this.lastTime = this.video.currentTime;
+        this.checkFrozen();
       },
       { signal },
     );
+    this.countPresentedFrames();
     this.video.addEventListener('loadedmetadata', () => this.jumpGap(), { signal });
     this.video.addEventListener(
       'waiting',
@@ -1166,19 +1203,150 @@ export class MsePlayer {
     if (target !== null) this.video.currentTime = target;
   }
 
-  /**
-   * A hole at the playhead that the pipelines already went past (the UA evicted media ahead, which
-   * `ManagedMediaSource` may do; see `bufferedchange`): nothing would ever fill it, so restart there.
-   * Only a hole between buffered ranges counts, and once per position.
-   */
+  /** `renderWatch` state; see `checkFrozen`. */
+  private renderMark: RenderMark | null = null;
+  /** Frames counted by `requestVideoFrameCallback`. */
+  private presentedFrames = 0;
+  /** The browser has `requestVideoFrameCallback` (`presentedFrames` counts). */
+  private frameCallbacks = false;
+  /** The frame count moved while playing (`checkFrozen`). */
+  private rendered = false;
+  /** `onFrozen` was asked (once per player). */
+  private frozenAsked = false;
+  /** A frozen picture was sought in place once (`checkFrozen`); the next freeze reopens. */
+  private frozenSeeked = false;
+  /** A frozen-looking picture is being checked against the video's frames (`heldFrame`). */
+  private checkingFrozen = false;
   private holeRestartAt = NaN;
+  /**
+   * Media at the playhead that the pipelines already went past is gone (the UA evicted it, which
+   * `ManagedMediaSource` may do, e.g. all of it while the tab is in the background; see
+   * `bufferedchange`): nothing would ever fill it, so restart there (`bufferLost`). Once per
+   * position, until the page comes back from the background (`afterBackground`).
+   */
   private recoverHole() {
-    if (this.destroyed || this.video.seeking) return;
+    if (this.destroyed || this.video.seeking || this.restarting) return;
     const t = this.video.currentTime;
-    if (!this.pipelines.some((p) => hasHoleAt(p.sb.buffered, t))) return;
+    if (!this.pipelines.some((p) => bufferLost(p.sb.buffered, t, p))) return;
     if (Math.abs(t - this.holeRestartAt) < 1) return;
     this.holeRestartAt = t;
     void this.restartAt(t);
+  }
+
+  /**
+   * The page is visible again after being hidden (or restored from the back/forward cache): false
+   * when this player can't go on (its MediaSource closed or detached, the element failed, or it
+   * reported a failure meanwhile), so the owner opens the file again. Else media evicted while in
+   * the background is appended again (`recoverHole`).
+   */
+  afterBackground(): boolean {
+    if (this.destroyed) return true;
+    if (!this.alive()) return false;
+    this.renderMark = null;
+    this.holeRestartAt = NaN;
+    this.recoverHole();
+    return true;
+  }
+
+  private alive(): boolean {
+    return (
+      !this.reported &&
+      !this.awaitingElementError &&
+      !this.video.error &&
+      this.mediaSource.readyState !== 'closed' &&
+      this.video.src === this.objectUrl
+    );
+  }
+
+  /** Best known playhead, also when the element lost it (`playhead`). */
+  position(): number {
+    return this.playhead();
+  }
+
+  /** Video frames shown so far (`renderWatch`); null when the browser counts none. */
+  private frames(): number | null {
+    if (fakeFrozenFrames() > 0) return 1;
+    const quality = this.video.getVideoPlaybackQuality?.();
+    const total = (quality?.totalVideoFrames ?? 0) + this.presentedFrames;
+    if (total > 0 || this.frameCallbacks) framesCounted = true;
+    return framesCounted ? total : null;
+  }
+
+  /** Counts the frames the element presents (`requestVideoFrameCallback`, where there is one). */
+  private countPresentedFrames() {
+    const v = this.video as HTMLVideoElement & {
+      requestVideoFrameCallback?(cb: () => void): number;
+      cancelVideoFrameCallback?(id: number): void;
+    };
+    if (typeof v.requestVideoFrameCallback !== 'function') return;
+    this.frameCallbacks = true;
+    let id = 0;
+    const next = () => {
+      if (this.destroyed) return;
+      this.presentedFrames++;
+      id = v.requestVideoFrameCallback!(next);
+    };
+    id = v.requestVideoFrameCallback(next);
+    this.abort.signal.addEventListener('abort', () => v.cancelVideoFrameCallback?.(id));
+  }
+
+  /**
+   * On `timeupdate`: a frozen picture (`renderWatch`, not a held frame) is first sought in place
+   * (the element flushes and refills its renderers); frozen again, it goes to `onFrozen`, once.
+   */
+  private checkFrozen() {
+    if (this.destroyed || this.frozenAsked || !this.opts.onFrozen) return;
+    const frames = this.frames();
+    if (frames === null) return;
+    const v = this.video;
+    const video = this.pipelines.find((p) => p.kind === 'video');
+    const t = v.currentTime;
+    const active =
+      !v.paused &&
+      !v.seeking &&
+      !v.ended &&
+      document.visibilityState === 'visible' &&
+      video !== undefined &&
+      isBuffered(video.sb.buffered, t);
+    const prev = this.renderMark;
+    const { mark, frozen } = renderWatch(prev, { time: t, frames, active });
+    if (prev && mark && mark.frames !== prev.frames) this.rendered = true;
+    this.renderMark = mark;
+    if (!frozen || !mark || this.checkingFrozen) return;
+    this.checkingFrozen = true;
+    void this.frameStartAt(t).then((start) => {
+      this.checkingFrozen = false;
+      if (this.destroyed || this.frozenAsked || this.renderMark !== mark) return;
+      if (heldFrame(mark.time, start)) {
+        this.renderMark = { time: t, frames };
+        return;
+      }
+      console.warn(`picture frozen at ${t.toFixed(2)} s (${frames} frames)`);
+      if (!this.frozenSeeked) {
+        // What got the owner's iPad going again: a seek flushes and refills the renderers.
+        this.frozenSeeked = true;
+        this.renderMark = null;
+        this.video.currentTime = this.video.currentTime;
+        return;
+      }
+      this.frozenAsked = true;
+      countFakeFrozen();
+      this.opts.onFrozen?.(t, this.rendered);
+    });
+  }
+
+  /** Element time where the video frame shown at `t` starts; null when unknown (`heldFrame`). */
+  private async frameStartAt(t: number): Promise<number | null> {
+    if (this.remote) return null;
+    try {
+      const sink = new this.mb.EncodedPacketSink(this.videoTrack);
+      const packet = await this.bytes.aside(() =>
+        sink.getPacket(toSourceTime(this.timeline, t), { metadataOnly: true }),
+      );
+      return packet ? packet.timestamp - this.timeline.startTime : null;
+    } catch {
+      return null;
+    }
   }
 
   /** `relay-transcode-slow` once the element starves for video the relay is still converting. */
@@ -1365,9 +1533,10 @@ export class MsePlayer {
    * to which another track's media is still buffered and gets overwritten (audio switch).
    */
   private async startPipeline(p: Pipeline, k: number, gen: number, replaceUntil = -Infinity) {
+    p.from = appendOffset(this.timeline, k);
     if (p.remote) return this.startRemote(p, k, gen);
     const { mb } = this;
-    const offset = appendOffset(this.timeline, k);
+    const offset = p.from;
     p.writtenTo = -Infinity;
     p.replaceUntil = replaceUntil;
     p.keyframes = p.keyframes.filter((x) => x < offset);
@@ -1904,15 +2073,4 @@ export interface BufferInfo {
   target: number;
   /** `QuotaExceededError`s so far, all SourceBuffers. */
   quotaHits: number;
-}
-
-/** `t` is unbuffered but there is media both before and after it (well past a small gap). */
-function hasHoleAt(ranges: Ranges, t: number): boolean {
-  if (isBuffered(ranges, t)) return false;
-  let before = false;
-  for (let i = 0; i < ranges.length; i++) {
-    if (ranges.start(i) <= t) before = true;
-    else if (before && gapJumpTarget(ranges, t) === null) return true;
-  }
-  return false;
 }

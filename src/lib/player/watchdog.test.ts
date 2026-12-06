@@ -3,6 +3,8 @@ import type { RelayStats } from '../torrent/relay';
 import { playbackErrorMessage } from './errors';
 import {
   DECODE_SPOT_S,
+  FROZEN_AFTER_S,
+  heldFrame,
   MAX_REOPENS,
   RELAY_FLOW_MIN,
   RELAY_STATS_MAX_MISSES,
@@ -12,8 +14,10 @@ import {
   nextReopen,
   nextStarvedFor,
   relayFlowOf,
+  renderWatch,
   stalledNotice,
   watchdogNotice,
+  type RenderMark,
 } from './watchdog';
 
 const base = { elapsed: 0, hasMetadata: false, numPeers: 0, starvedFor: 0 };
@@ -195,5 +199,37 @@ describe('stalledNotice', () => {
     expect(playbackErrorMessage('relay-swarm-slow', '500 kB/s')).toContain(
       'its peers send only 500 kB/s',
     );
+  });
+});
+
+describe('renderWatch', () => {
+  const at = (time: number, frames: number, active = true) => ({ time, frames, active });
+  const run = (samples: ReturnType<typeof at>[]) => {
+    let mark: RenderMark | null = null;
+    let frozen = false;
+    for (const s of samples) ({ mark, frozen } = renderWatch(mark, s));
+    return frozen;
+  };
+  it('finds the playhead moving with the frame count still', () => {
+    expect(run([at(10, 50), at(11, 50), at(10 + FROZEN_AFTER_S, 50)])).toBe(true);
+    expect(run([at(10, 50), at(11, 50), at(11.9, 50)])).toBe(false);
+  });
+  it('is not frozen while frames come', () => {
+    expect(run([at(10, 50), at(11, 74), at(12, 98), at(13, 122)])).toBe(false);
+    // The count moved late: measured again from there.
+    expect(run([at(10, 50), at(11.5, 50), at(11.6, 51), at(13, 51)])).toBe(false);
+  });
+  it('starts over when inactive (paused, seeking, hidden) or after a seek back', () => {
+    expect(run([at(10, 50), at(11, 50), at(11.5, 50, false), at(12, 50), at(13, 50)])).toBe(false);
+    expect(run([at(10, 50), at(11, 50), at(5, 50), at(6.5, 50)])).toBe(false);
+  });
+});
+
+describe('heldFrame', () => {
+  it('is a still frame when the frame at the playhead began before the count stopped', () => {
+    expect(heldFrame(10, 9.5)).toBe(true);
+    expect(heldFrame(10, 10.02)).toBe(true);
+    expect(heldFrame(10, 11.5)).toBe(false);
+    expect(heldFrame(10, null)).toBe(false);
   });
 });

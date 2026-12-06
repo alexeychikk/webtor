@@ -305,3 +305,31 @@ export function gapJumpTarget(ranges: Ranges, t: number, maxGap = MAX_GAP_JUMP_S
   }
   return null;
 }
+
+/** A pipeline's current run: where it started and how far it got (element times). */
+export interface PipelineRun {
+  /** Where the run started (its first keyframe). */
+  from: number;
+  /** Start of the newest fragment it produced; -Infinity before the first. */
+  writtenTo: number;
+  /** It appended through the end of its track. */
+  done: boolean;
+}
+
+/**
+ * The media at `t` was appended and is gone: `t` is unbuffered (past a small gap, `gapJumpTarget`),
+ * the run started at or before it (or media before it is left), and the run went past it (media
+ * after it, or it appended through the end beyond `t`). The UA evicted it: a `ManagedMediaSource`
+ * may evict any range, e.g. everything while the tab is in the background. Nothing would ever fill
+ * it again, so the player restarts there (`recoverHole`).
+ */
+export function bufferLost(ranges: Ranges, t: number, run: PipelineRun): boolean {
+  if (isBuffered(ranges, t) || gapJumpTarget(ranges, t) !== null) return false;
+  let before = run.from <= t;
+  let after = run.done && t < run.writtenTo;
+  for (let i = 0; i < ranges.length; i++) {
+    if (ranges.start(i) <= t) before = true;
+    else after = true;
+  }
+  return before && after;
+}

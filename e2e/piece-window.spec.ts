@@ -121,11 +121,12 @@ async function expectPlaysOn(page: Page, what: string, checkLayer: boolean) {
 
 // `far`: the seek target (s); `ahead`: media past what plays after the seek back, held before.
 // After a seek Mediabunny's packet queue holds what was taken in the last second of the burst, so
-// the reads run ~10 s past the appends; vbr.mp4's sparse tail is ~2.6 s per 16 KiB piece.
+// the reads run ~10 s past the appends; vbr.mp4's sparse tail is ~2.6 s per 16 KiB piece. vbr.ts
+// reads up to ~21 s by the pause when the playhead got a little further (1 run in 4, main too).
 for (const [fixture, file, far, ahead] of [
   ['resume', 'movie.mkv', 30, [31, 34]],
   ['vbr.mp4', 'vbr.mp4', 13, [27, 30]],
-  ['vbr.ts', 'vbr.ts', 13, [20, 25]],
+  ['vbr.ts', 'vbr.ts', 13, [22, 25]],
 ] as const) {
   test(`${file}: far seeks complete, play on and keep the bytes at the playhead`, async ({
     page,

@@ -121,6 +121,13 @@ const HAVE_METADATA = 1;
 const SAVE_POSITION_MS = 5000;
 /** The "Resumed at" toast goes once the playhead is this far from where it resumed. */
 const RESUME_TOAST_S = 15;
+/**
+ * A player failure this soon after the page came back from the background opens the file again
+ * (once) instead of failing: the browser may tear the media down as it resumes the page.
+ */
+const BACK_GRACE_MS = 5000;
+/** Hidden this long with no peer left: the torrent is loaded again on its return (`afterBackground`). */
+const LONG_AWAY_MS = 60_000;
 /** Notices about the torrent, not the file: they survive a file switch. */
 const TORRENT_NOTICES: readonly PlaybackErrorCode[] = ['no-webrtc', 'no-peers', ...STALLED_NOTICES];
 /** Opened .torrent files that got the relay's web seed (ADR 0007 §2). */
@@ -197,6 +204,10 @@ export class PlayerController {
    */
   private forgotten: string | null = null;
   private positionSavedAt = 0;
+  /** The page went hidden while a file was open: when, and whether it was playing. */
+  private away: { since: number; play: boolean } | null = null;
+  /** The page came back (`afterBackground`): when, and whether to play (`failWhileAway`). */
+  private back: { at: number; play: boolean } | null = null;
   /** The history `source` last written for the file playing (JSON), so it is written once. */
   private sourceSaved: string | null = null;
 
@@ -383,7 +394,8 @@ export class PlayerController {
       player = await MsePlayer.open(video, source, {
         windowBytes: WINDOW_BYTES,
         onError: (err) => {
-          if (run === this.run) this.fail(err);
+          if (run !== this.run) return;
+          if (!this.failWhileAway(err)) this.fail(err);
         },
         isStale: () => run !== this.run,
         remoteVideo: relaySettings.base
@@ -408,6 +420,15 @@ export class PlayerController {
           const count = nextDecodeReopen(reopen?.count ?? 0, recovered, reopen?.at ?? 0, t);
           if (count !== null) void this.reopenFile(t, count);
           else this.fail(new PlaybackError('playback-failed', video.error?.message || undefined));
+        },
+        onFrozen: (t, rendered) => {
+          if (run !== this.run) return;
+          const count = nextReopen(reopen?.count ?? 0, recovered && rendered);
+          if (count !== null) void this.reopenFile(t, count);
+          else
+            this.fail(
+              new PlaybackError('playback-failed', `the picture froze at ${t.toFixed(1)} s`),
+            );
         },
         onStuckSeek: (t) => {
           if (run !== this.run) return;
@@ -552,6 +573,8 @@ export class PlayerController {
 
   private resetFileState() {
     this.watch = null;
+    this.away = null;
+    this.back = null;
     this.sourceSaved = null;
     this.resumedAt = null;
     this.hdr = null;
@@ -830,9 +853,60 @@ export class PlayerController {
     window.addEventListener('pagehide', () => this.savePosition(), { signal });
     document.addEventListener(
       'visibilitychange',
-      () => document.visibilityState === 'hidden' && this.savePosition(),
+      () => {
+        if (document.visibilityState === 'visible') return this.afterBackground();
+        this.savePosition();
+        this.away ??= { since: performance.now(), play: !video.paused };
+      },
       { signal },
     );
+    window.addEventListener('pageshow', (e) => e.persisted && this.afterBackground(), { signal });
+  }
+
+  /**
+   * The page is back from the background (or the back/forward cache; ADR 0003 "Background"). iPadOS
+   * suspends a hidden tab: its MediaSource can be closed, the element failed, the buffer evicted
+   * (`ManagedMediaSource`), the peers gone. A player that can't go on opens the file again where it
+   * was, playing if it was (a blocked autoplay leaves the play button); a long absence with no
+   * peer left loads the torrent again on the file (resumed from its saved position).
+   */
+  private afterBackground() {
+    const away = this.away;
+    this.away = null;
+    const player = this.player;
+    const video = this.video;
+    const torrent = this.torrent;
+    if (!player || !video || !torrent || this.phase === 'error' || this.input === null) return;
+    const play = away?.play ?? !video.paused;
+    this.back = { at: performance.now(), play };
+    const long = away !== null && performance.now() - away.since >= LONG_AWAY_MS;
+    if (long && torrent.numPeers === 0 && torrent.progress < 1) {
+      console.warn('back from the background without peers: loading the torrent again');
+      void this.start(this.input, video, this.fileIndex, this.files);
+      return;
+    }
+    if (player.afterBackground()) return;
+    console.warn('back from the background: the player stopped, opening the file again');
+    void this.reopenFile(player.position(), 0, play);
+  }
+
+  /**
+   * A player failure while the page is hidden, or soon after it came back: true when it is taken
+   * care of. Hidden, it waits for the return (`afterBackground` reopens the failed player); just
+   * back, it opens the file again at once (once per return).
+   */
+  private failWhileAway(err: PlaybackError): boolean {
+    if (document.visibilityState === 'hidden') {
+      console.warn('player failed in the background:', err);
+      this.away ??= { since: performance.now(), play: false };
+      return true;
+    }
+    const back = this.back;
+    if (!back || performance.now() - back.at > BACK_GRACE_MS || !this.player) return false;
+    this.back = null;
+    console.warn('player failed after the page came back, opening the file again:', err);
+    void this.reopenFile(this.player.position(), 0, back.play);
+    return true;
   }
 
   /**

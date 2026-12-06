@@ -51,6 +51,8 @@ export class ByteWindow {
   private startedFloor = Infinity;
   /** This run's pipelines started: the keyframe lookup is over. */
   private started = false;
+  /** Lookups running (`aside`): demuxer reads meanwhile only stay pinned while they run. */
+  private asides = 0;
   /** Reads not finished yet: their pieces must stay, whatever the playhead. */
   private readonly pending = new Set<ByteRange>();
 
@@ -63,7 +65,7 @@ export class ByteWindow {
 
   /** A read of `[start, end)` begins; call the returned function once it ended. */
   read(start: number, end: number, role: ReadRole = 'demux'): () => void {
-    if (role === 'demux') {
+    if (role === 'demux' && this.asides === 0) {
       this.cursor = end;
       if (start < this.floor) this.floor = start;
       if (start < this.startedFloor) this.startedFloor = start;
@@ -73,6 +75,20 @@ export class ByteWindow {
     const range = { start, end };
     this.pending.add(range);
     return () => this.pending.delete(range);
+  }
+
+  /**
+   * Runs a demuxer lookup that says nothing about where playback reads (the frozen-picture check's
+   * packet lookup, which probes from the start of an MPEG-TS file): its reads, and the pipelines'
+   * meanwhile, are pinned while they run but move neither the window nor the learned points.
+   */
+  async aside<T>(lookup: () => Promise<T>): Promise<T> {
+    this.asides++;
+    try {
+      return await lookup();
+    } finally {
+      this.asides--;
+    }
   }
 
   /**
