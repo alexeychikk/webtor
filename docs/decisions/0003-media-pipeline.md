@@ -198,8 +198,9 @@ TorrentFile ──ByteSource──▶ Mediabunny Input (CustomSource, ALL_FORMAT
     it is done (`pendingSeek`, cleared by a `seeked` with no newer seek running, or a `timeupdate`
     while not seeking).
   - Reopening an ended stream for a seek (`reopen`) could make WebKit drop its cached end at once
-    (the "lost end" below), and the seek then failed the player (`InvalidStateError`). The setter
-    checks `endLost` again after `reopen()` and hands the seek to `onLostEnd`.
+    (the "lost end" below), and the seek then failed the player (`InvalidStateError`). After
+    `reopen()` the setter hands the seek to `onLostEnd` when the element's time left where it
+    ended (> 0.5 s); not by `endLost`, as the reopen clears `ended` either way.
   - `fail()` saves the target first (`savePosition(at)`), so Retry resumes there, not at the last
     periodic save. Saves read `MsePlayer.position()`, never an element that lost its position.
   - The controller's `diagnostics()` carries `events`: the last 50 player events (`playerLog`,

@@ -1000,8 +1000,11 @@ export class MsePlayer {
         if (Number.isFinite(t)) this.aim = seekedTarget(this.aim, seekTarget(t, video.duration));
         if (this.holdSeek(t)) return;
         this.reopen();
-        // Reopening an ended stream can drop the element's end at once (WebKit): `onLostEnd`.
-        if (lost()) return this.recoverLostEnd(t, false);
+        // Reopening an ended stream can drop the element's end at once (WebKit: it reads 0 then):
+        // `onLostEnd`. Its `ended` flag clears with the reopen either way, so only the time counts.
+        if (this.endedAt !== null && Math.abs((get.call(video) as number) - this.endedAt) > 0.5) {
+          return this.recoverLostEnd(t, false);
+        }
         this.seekTo(t);
       },
     };
