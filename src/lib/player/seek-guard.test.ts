@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  atMediaEnd,
   GUARD_IDLE,
   HELD_STUCK_MS,
   LOST_AFTER_MS,
@@ -145,5 +146,14 @@ describe('startPoint', () => {
     expect(startPoint(null, 40)).toBeNull();
     expect(startPoint(30, NaN)).toBe(30);
     expect(startPoint(0.5, 0.8)).toBe(0);
+  });
+});
+
+describe('atMediaEnd', () => {
+  it('is the last half second, where a restart must not run', () => {
+    expect(atMediaEnd(40, 40)).toBe(true);
+    expect(atMediaEnd(39.6, 40)).toBe(true);
+    expect(atMediaEnd(39, 40)).toBe(false);
+    expect(atMediaEnd(39, NaN)).toBe(false);
   });
 });

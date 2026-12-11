@@ -3,7 +3,7 @@
  * (`target`: the last seek's target, moved on by playback), and when the element has stopped
  * going there by itself, so the player opens the file again at the target.
  */
-import { bufferedAhead, type Ranges } from './buffer';
+import { bufferedAhead, END_SLACK_S, type Ranges } from './buffer';
 
 /** The element reads under this (s) while the target is at least `LOST_TARGET_S`: it lost it. */
 export const LOST_TIME_S = 0.5;
@@ -56,6 +56,15 @@ export function holdsAt(ranges: Ranges, t: number, duration: number): boolean {
   const toEnd = Number.isFinite(duration) ? duration - t - 0.1 : Infinity;
   const need = Math.max(0.05, Math.min(HELD_AHEAD_S, toEnd));
   return bufferedAhead(ranges, t) >= need;
+}
+
+/**
+ * The playhead is in the last `END_SLACK_S` of the media: missing media there is the end, not a
+ * hole (`recoverHole`). A restart there re-appended the last GOP into the ended stream, and WebKit
+ * then sought to 0 by itself and played from there (the reported "reset to 0").
+ */
+export function atMediaEnd(t: number, duration: number): boolean {
+  return Number.isFinite(duration) && t >= duration - END_SLACK_S;
 }
 
 /** A (re)opened player starts at least this far (s) before the end. */

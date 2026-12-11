@@ -165,7 +165,7 @@ TorrentFile ──ByteSource──▶ Mediabunny Input (CustomSource, ALL_FORMAT
   and replayed from there. The player followed the element's time, so nothing knew 0 was wrong.
   On AVFoundation the same restart can leave the element at 0 with `play()` pending (the "lost
   end" below, mid-stream). Fixed and guarded:
-  - No hole restart in the last `END_SLACK_S`: the stream ends there (`maybeEndOfStream`).
+  - No hole restart in the last `END_SLACK_S` (`atMediaEnd`): the stream ends there (`maybeEndOfStream`).
   - `MsePlayer` keeps a target (`Target`, `nextTarget`, seek-guard.ts): each `currentTime` write's
     target, moved on by `timeupdate`. Once the element had a real position (≥ 1 s), a read near 0
     against a target ≥ 1 s (`positionLost`) marks it lost until the next write: the playhead going

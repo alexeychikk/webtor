@@ -53,6 +53,7 @@ import { ByteWindow, trackedSource, type ByteRange, type ReadRole } from './byte
 import { stereoDownmixer } from './downmix';
 import { playerLog, secs } from './event-log';
 import {
+  atMediaEnd,
   GUARD_IDLE,
   guardStep,
   holdsAt,
@@ -1321,7 +1322,7 @@ export class MsePlayer {
     const t = this.video.currentTime;
     // At the end the stream ends (`maybeEndOfStream`): a restart there re-appends the last GOP into
     // an ended stream, after which WebKit replayed from 0 (ADR 0003 "Seek guard").
-    if (Number.isFinite(this.duration) && t >= this.duration - END_SLACK_S) return;
+    if (atMediaEnd(t, this.duration)) return;
     if (!this.pipelines.some((p) => bufferLost(p.sb.buffered, t, p))) return;
     if (Math.abs(t - this.holeRestartAt) < 1) return;
     this.holeRestartAt = t;
