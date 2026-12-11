@@ -72,7 +72,9 @@ async function playFor(page: Page, url: string, magnet: string, name: string) {
       `perf ${name} ${test.info().project.name}: played to ${lastTime.toFixed(1)} s in ${(
         (Date.now() - startedAt) /
         1000
-      ).toFixed(1)} s; ahead/s ${samples.join(' ')}; long-task ms ${busy.join(' ')}\n${JSON.stringify(q)}\n${events.join('\n')}`,
+      ).toFixed(
+        1,
+      )} s; ahead/s ${samples.join(' ')}; long-task ms ${busy.join(' ')}\n${JSON.stringify(q)}\n${events.join('\n')}`,
     );
   }
   await expect(page.getByTestId('error')).toHaveCount(0);
