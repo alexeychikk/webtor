@@ -156,6 +156,60 @@ TorrentFile ──ByteSource──▶ Mediabunny Input (CustomSource, ALL_FORMAT
   with Retry. A count that never moved is trusted only where `requestVideoFrameCallback` exists or
   a player of the page counted a frame, so a browser that counts nothing never reopens. e2e:
   `localStorage['webtor:freeze-frames'] = n` stops the counts until `n` freezes were reported (`onFrozen`).
+- **Seek guard (2026-12-11): every recovery lands on the target, and nothing waits unwatched.**
+  The owner, on an iPad and through a relay, fast-forwarded 4–5 times; then the time read 0 and
+  the spinner never ended, with no error card. The seek stress spec (`e2e/seek-stress.spec.ts`)
+  reproduced it on WebKit: a forward streak that reaches the end leaves the playhead at `duration`
+  with a `waiting`; `recoverHole` took that for evicted media and restarted there, re-appending the
+  last GOP into the ended stream, and WebKit then sought to 0 by itself (no `currentTime` write)
+  and replayed from there. The player followed the element's time, so nothing knew 0 was wrong.
+  On AVFoundation the same restart can leave the element at 0 with `play()` pending (the "lost
+  end" below, mid-stream). Fixed and guarded:
+  - No hole restart in the last `END_SLACK_S` (`atMediaEnd`): the stream ends there (`maybeEndOfStream`).
+  - `MsePlayer` keeps a target (`Target`, `nextTarget`, seek-guard.ts): each `currentTime` write's
+    target, moved on by `timeupdate`. Once the element had a real position (≥ 1 s), a read near 0
+    against a target ≥ 1 s (`positionLost`) marks it lost until the next write: the playhead going
+    on from 0 is no target, `currentTime` reads the target, and a seek nobody wrote to near 0 asks
+    `onStuck` at once (`onSeeking`).
+  - A reopen (`reopenFile`) let go of the element's `currentTime` (`seekWhileReopening`) as soon as
+    the new player knew where to start, before its keyframe lookup and its MediaSource. The old
+    player had emptied the element, so for that time (seconds on a slow swarm or relay, where the
+    header and the target's pieces are fetched again) it read 0 under the spinner, and a seek made
+    then was lost. The hold now stays until the new player handles seeks itself (its first position
+    is written with the prototype's setter); where the user seeked meanwhile (`startMoved`) it
+    seeks there at once.
+  - A new MediaSource that never fires `sourceopen` (10 s while the page shows) fails the open
+    instead of leaving the spinner (`SOURCE_OPEN_MS`).
+  - The controller's tick runs `MsePlayer.guard()` while the page shows: a MediaSource closed under
+    the element (`sourceclose`, another `src`; also a pipeline failure on its removed SourceBuffers
+    without an element error), a position lost for 2 s (`LOST_AFTER_MS`, also read without an
+    event) and an element waiting (`readyState` < 3, not seeking, not ended) on media every
+    SourceBuffer holds (`holdsAt`) for 5 s (`HELD_STUCK_MS`) ask `onStuck` once; the controller
+    reopens at the target, counted like a stuck seek (`nextReopen`), then `playback-failed` with
+    Retry. Decode-error reopens and `position()` use the target too.
+  - A seek to exactly `duration` on a MediaSource whose pipelines appended through the end (a
+    fast-forward streak clamps there) never completed on WebKit, and the stuck-seek watchdog only
+    counted a target held inside a range: a spinner for good. It now also counts `appendedToEnd`,
+    and a new player never starts in the last second (`startPoint`, `START_BEFORE_END_S`): its own
+    first seek to `duration` hangs the same way.
+  - Quick streaks lost steps: WebKit reads the running seek's target while a newer write waits,
+    and a seek held until `ended` (`holdSeek`) left `currentTime` reading the end, so the next key
+    computed from a stale time. `currentTime` now reads the held seek, else the written seek until
+    it is done (`pendingSeek`, cleared by a `seeked` with no newer seek running, or a `timeupdate`
+    while not seeking).
+  - Open: reopening an ended stream for a seek (`reopen`) can make WebKit drop its cached end
+    (the element reads 0), and that seek can then fail the player (`InvalidStateError`, ~1 in 25
+    loop runs here). Handing such seeks to `onLostEnd` misfired: GStreamer reads 0 for a moment
+    after most reopens and the seek still works (`e2e/seek-tail.spec.ts`). It ends in the error card,
+    and Retry resumes at the target.
+  - `fail()` saves the target first (`savePosition(at)`), so Retry resumes there, not at the last
+    periodic save. Saves read `MsePlayer.position()`, never an element that lost its position.
+  - The controller's `diagnostics()` carries `events`: the last 50 player events (`playerLog`,
+    event-log.ts: seeks with from→to and the control, restarts, reopens with reason, target and
+    count, guard and watchdog triggers, MediaSource/`ManagedMediaSource` events, element `emptied`,
+    `waiting`, `stalled`, `seeked`, `ended`, `error`, phase and subtitle changes), URLs cut to
+    origins. e2e: `e2e/seek-stress.spec.ts` (Chromium and WebKit; the core streak on the web seed
+    and through the relay; `SEEK_STRESS=n` repeats it).
 - **Video is never transcoded.** Copy when
   `MediaSource.isTypeSupported('video/mp4; codecs="' + await track.getCodecParameterString() + '"')`.
   Otherwise show `unsupported-video-codec`. Real-time software video encoding in a tab is not viable.

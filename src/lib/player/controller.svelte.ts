@@ -51,6 +51,7 @@ import { boundedMagnet } from '../history/history';
 import { saveTorrentFile } from '../history/torrent-files';
 import { rememberAudioLanguage } from './audio-preference';
 import { browserFeatures, originsOnly, pushWarning } from './diagnostics';
+import { playerLog, secs } from './event-log';
 import { PlaybackError, type PlaybackErrorCode } from './errors';
 import { HDR_DISPLAY_QUERY, toneMapped, type HdrFormat } from './hdr';
 import { MsePlayer, mediaSourceClass, type BufferInfo } from './mse-player';
@@ -133,6 +134,14 @@ const TORRENT_NOTICES: readonly PlaybackErrorCode[] = ['no-webrtc', 'no-peers', 
 /** Opened .torrent files that got the relay's web seed (ADR 0007 §2). */
 const withRelayWebseed = new WeakSet<Torrent>();
 
+/** A reopen in progress (`reopenFile`): where it starts, moved by seeks until the player has them. */
+interface Reopen {
+  at: number | null;
+  play: boolean;
+  count: number;
+  release(): void;
+}
+
 /** A magnet link or info hash, or the bytes of a .torrent file the user opened. */
 export type TorrentInput = string | Uint8Array;
 
@@ -141,7 +150,14 @@ const looksLikeTorrentFile = (bytes: Uint8Array) =>
   bytes.length > 0 && bytes.length <= 16 * 1024 * 1024 && bytes[0] === 0x64; /* 'd' */
 
 export class PlayerController {
-  phase = $state<Phase>('idle');
+  #phase = $state<Phase>('idle');
+  get phase(): Phase {
+    return this.#phase;
+  }
+  set phase(next: Phase) {
+    if (next !== this.#phase) playerLog.add('phase', next);
+    this.#phase = next;
+  }
   stats = $state<TorrentStats>({ numPeers: 0, downloadSpeed: 0, uploadSpeed: 0, progress: 0 });
   /** Non-fatal conditions (`no-peers`, `stalled`, `no-playable-audio`, …). */
   notices = $state<PlaybackErrorCode[]>([]);
@@ -215,6 +231,7 @@ export class PlayerController {
     // The user's subtitle choices are remembered per video (the defaults it applies are not).
     this.subtitles.listener = {
       choice: (track, upload) => {
+        playerLog.add('subtitles', track ? track.key : 'off');
         if (!this.watch) return;
         writeWatch(this.watch, { subtitle: track ? subtitleRef(track) : null });
         if (upload) writeUpload(this.watch, upload);
@@ -269,6 +286,8 @@ export class PlayerController {
     void this.teardown();
     const run = ++this.run;
     const stale = () => run !== this.run;
+    playerLog.reset();
+    playerLog.add('load', typeof input === 'string' ? 'magnet' : 'torrent-file');
     this.forgotten = null;
     this.input = input;
     this.video = video;
@@ -363,7 +382,7 @@ export class PlayerController {
     run: number,
     torrent: Torrent,
     index: number,
-    reopen?: { at: number | null; play: boolean; count: number; release(): void },
+    reopen?: Reopen,
   ): Promise<void> {
     const video = this.video!;
     const file = torrent.files[index]!;
@@ -395,6 +414,7 @@ export class PlayerController {
         windowBytes: WINDOW_BYTES,
         onError: (err) => {
           if (run !== this.run) return;
+          playerLog.add('player-error', `${err.code} ${err.detail ?? ''}`);
           if (!this.failWhileAway(err)) this.fail(err);
         },
         isStale: () => run !== this.run,
@@ -407,39 +427,58 @@ export class PlayerController {
           }
         },
         restoreAudio: (tracks) => matchAudioTrack(tracks, stored?.audio),
-        startAt: (duration) => {
-          if (!reopen) return resumePoint(stored?.position, duration);
+        startAt: (duration) => (reopen ? reopen.at : resumePoint(stored?.position, duration)),
+        // The reopen's target stays on the element until the new player handles seeks itself.
+        startMoved: () => {
+          if (!reopen) return undefined;
           reopen.release();
           return reopen.at;
         },
         onLostEnd: (t, play) => {
-          if (run === this.run) void this.reopenFile(t, 0, play);
+          if (run === this.run) void this.reopenFile('lost-end', t, 0, play);
         },
         onDecodeError: (t) => {
           if (run !== this.run) return;
           const count = nextDecodeReopen(reopen?.count ?? 0, recovered, reopen?.at ?? 0, t);
-          if (count !== null) void this.reopenFile(t, count);
+          if (count !== null) void this.reopenFile('decode-error', t, count);
           else this.fail(new PlaybackError('playback-failed', video.error?.message || undefined));
+        },
+        onStuck: (t, play, trigger) => {
+          if (run !== this.run) return;
+          // Hidden: the return opens it again (`afterBackground`: the player is no longer alive).
+          if (document.visibilityState === 'hidden') {
+            this.away ??= { since: performance.now(), play };
+            return;
+          }
+          const count = nextReopen(reopen?.count ?? 0, recovered);
+          if (count !== null) void this.reopenFile(trigger, t, count, play);
+          else
+            this.fail(
+              new PlaybackError('playback-failed', `the player kept stopping (${trigger})`),
+              t,
+            );
         },
         onFrozen: (t, rendered) => {
           if (run !== this.run) return;
           const count = nextReopen(reopen?.count ?? 0, recovered && rendered);
-          if (count !== null) void this.reopenFile(t, count);
+          if (count !== null) void this.reopenFile('frozen', t, count);
           else
             this.fail(
               new PlaybackError('playback-failed', `the picture froze at ${t.toFixed(1)} s`),
+              t,
             );
         },
         onStuckSeek: (t) => {
           if (run !== this.run) return;
           const count = nextReopen(reopen?.count ?? 0, recovered);
-          if (count !== null) void this.reopenFile(t, count);
+          if (count !== null) void this.reopenFile('stuck-seek', t, count);
           else
             this.fail(
               new PlaybackError(
                 'playback-failed',
                 `the browser never finished a seek to ${t.toFixed(1)} s`,
               ),
+              t,
             );
         },
       });
@@ -504,6 +543,7 @@ export class PlayerController {
         onCues: (key, cues) => this.subtitles.appendCues(key, cues),
         onError: (err) => {
           console.warn('subtitles: embedded scan failed:', err);
+          playerLog.add('subtitle-scan-error', String(err));
           this.subtitles.embeddedFailed();
         },
       },
@@ -531,16 +571,17 @@ export class PlayerController {
    * lost its end (`onLostEnd`), at the seek's target, playing if `play`, and after a decode error
    * (`onDecodeError`), counted like a stuck seek (`nextDecodeReopen`).
    */
-  private async reopenFile(t: number, count: number, play?: boolean) {
+  private async reopenFile(reason: string, t: number, count: number, play?: boolean) {
     const torrent = this.torrent;
     const index = this.fileIndex;
     const video = this.video;
     if (!torrent || index === null || !video) return;
     play ??= !video.paused;
+    playerLog.add('reopen', `${reason} →${secs(t)} #${count}${play ? ' play' : ''}`);
     const run = ++this.run;
-    this.closeFile();
+    this.closeFile(t);
     this.phase = 'buffering';
-    const reopen = { at: reopenAt(t), play, count, release: () => {} };
+    const reopen: Reopen = { at: reopenAt(t), play, count, release: () => {} };
     reopen.release = seekWhileReopening(video, reopen);
     try {
       await this.openFile(run, torrent, index, reopen);
@@ -549,9 +590,12 @@ export class PlayerController {
     }
   }
 
-  /** Tears down the playing file (MsePlayer and its SourceBuffers, subtitle sources), keeps the torrent. */
-  private closeFile() {
-    this.savePosition();
+  /**
+   * Tears down the playing file (MsePlayer and its SourceBuffers, subtitle sources), keeps the
+   * torrent. `at`: the position to remember (a reopen's target), else the player's.
+   */
+  private closeFile(at?: number) {
+    this.savePosition(at);
     this.videoEvents?.abort();
     this.videoEvents = null;
     this.player?.destroy();
@@ -749,8 +793,11 @@ export class PlayerController {
     await destroyed;
   }
 
-  private fail(err: PlaybackError) {
+  /** Ends the playback with `err`; Retry resumes at `at` (or where the player was). */
+  private fail(err: PlaybackError, at?: number) {
     if (this.phase === 'error') return;
+    this.savePosition(at);
+    playerLog.add('fail', `${err.code} ${err.detail ?? ''}`);
     // Invalidate this run, so pending awaits in `load()` (e.g. `MsePlayer.open`) bail out.
     this.run++;
     console.warn(err);
@@ -887,7 +934,7 @@ export class PlayerController {
     }
     if (player.afterBackground()) return;
     console.warn('back from the background: the player stopped, opening the file again');
-    void this.reopenFile(player.position(), 0, play);
+    void this.reopenFile('background', player.position(), 0, play);
   }
 
   /**
@@ -905,7 +952,7 @@ export class PlayerController {
     if (!back || performance.now() - back.at > BACK_GRACE_MS || !this.player) return false;
     this.back = null;
     console.warn('player failed after the page came back, opening the file again:', err);
-    void this.reopenFile(this.player.position(), 0, back.play);
+    void this.reopenFile('back-failed', this.player.position(), 0, back.play);
     return true;
   }
 
@@ -926,14 +973,17 @@ export class PlayerController {
     );
   }
 
-  /** Remembers where the playing file is (once the element knows; never while it fails). */
-  private savePosition() {
+  /**
+   * Remembers where the playing file is (once the element knows; never while it fails): `at`, or
+   * the player's target (`MsePlayer.position`: also right when the element lost its position).
+   */
+  private savePosition(at?: number) {
     const v = this.video;
     const player = this.player;
     if (!v || !player || !this.watch || this.phase === 'error') return;
-    if (v.readyState < HAVE_METADATA) return;
+    if (at === undefined && v.readyState < HAVE_METADATA) return;
     const duration = Number.isFinite(player.duration) ? player.duration : undefined;
-    const position = v.ended && duration !== undefined ? duration : v.currentTime;
+    const position = at ?? (v.ended && duration !== undefined ? duration : player.position());
     if (!Number.isFinite(position)) return;
     this.positionSavedAt = performance.now();
     const source = this.historySource();
@@ -1040,6 +1090,7 @@ export class PlayerController {
         error: v.error && { code: v.error.code, message: v.error.message },
       },
       browser: browserFeatures(),
+      events: playerLog.list(),
     };
   }
 
@@ -1096,6 +1147,7 @@ export class PlayerController {
     cancelUnwantedRequests(t);
     this.updateDownloaded(t);
     this.buffer = this.player?.bufferInfo() ?? null;
+    this.player?.guard();
     const waitingForData = this.phase === 'metadata' || this.phase === 'buffering';
     this.starvedFor = nextStarvedFor(this.starvedFor, {
       waiting: waitingForData,

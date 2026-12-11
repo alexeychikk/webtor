@@ -43,7 +43,7 @@ pnpm test           # vitest unit tests (src/**/*.test.ts)
 pnpm test:e2e       # playwright: builds, serves on :4173, starts e2e fixture server (:9000, :8000)
                     #   and the relay stack (:9100, relay :7882; needs Go, first build is slow).
                     #   Projects: chromium runs every spec; firefox runs smoke.spec.ts, webkit smoke + seek-end + seek-tail + start-stress
-                    #   + piece-window + seek-downloaded + seek-quick + touch-hold + background
+                    #   + piece-window + seek-downloaded + seek-quick + touch-hold + background + seek-stress
                     #   (`--project=chromium` to skip them; `playwright install firefox webkit` once)
 pnpm format         # prettier (CI runs format:check)
 pnpm build          # → dist/
@@ -480,7 +480,9 @@ k − startTime`, seeks look up the keyframe at `t + startTime`. Small holes in 
     `currentTime` accessor on the element (`interceptSeeks`; every write, ours or a script's, passes
     it before the element queues the seek, and `seeking` comes too late). It holds a seek made in
     that window until `ended` (`holdSeek`; a paused element plays the rest to get there, at most
-    `HELD_SEEK_MAX_MS`), then runs it and plays on if it was playing (`releaseSeek`). Any other
+    `HELD_SEEK_MAX_MS`), then runs it and plays on if it was playing (`releaseSeek`). While held,
+    `currentTime` reads the held target, and a written seek's target until it is done (WebKit reads
+    the running one while a newer waits), so each key of a streak adds to it. Any other
     seek on an ended MediaSource reopens it first (`reopen`: `remove()` of nothing past the end);
     the stream ends again at the end.
   - **The lost end.** At the end of the stream, GStreamer MSE tears down its pipeline
@@ -553,6 +555,23 @@ k − startTime`, seeks look up the keyframe at `t + startTime`. Small holes in 
   (`totalVideoFrames` + `requestVideoFrameCallback` count; not a long still frame, `heldFrame`) → a seek in place, then on the next freeze `onFrozen` → reopen at the playhead
   (`nextReopen`; only a reopened player that showed frames ends the row), then `playback-failed`.
   e2e: `localStorage['webtor:freeze-frames'] = n` stops the frame counts until `n` freezes were reported.
+- **Seek guard (ADR 0003 "Seek guard").** `MsePlayer` keeps where the playhead should be (`aim`,
+  `nextTarget` in seek-guard.ts: each `currentTime` write's target, moved on by `timeupdate`). Once the
+  element had a real position, a read near 0 against a target ≥ 1 s marks it lost until the next write
+  (WebKit replays from 0 by itself after a restart at the end; `recoverHole` never restarts in the last
+  `END_SLACK_S`): `currentTime` then reads the target, and the player reopens there. Recoveries,
+  decode-error reopens, `position()` and every position save use the target, so nothing lands on 0
+  unless asked; `fail()` saves it (Retry resumes there). The controller's tick runs `player.guard()`
+  (page visible): MediaSource closed under the element, position lost for 2 s, or waiting on media
+  every SourceBuffer holds (`holdsAt`) for 5 s → `onStuck` → `reopenFile` at the target, counted by
+  `nextReopen`. A stuck seek also counts a target past the last media of finished pipelines
+  (`appendedToEnd`), and a new player starts ≥ 1 s before the end (`startPoint`): WebKit never completes
+  a fresh MediaSource's seek to `duration`. A reopen keeps `seekWhileReopening` on the element until the
+  new player handles seeks (`startMoved`), so the time shown never drops to the emptied element's 0 and
+  seeks then aren't lost. `sourceopen` is bounded (`SOURCE_OPEN_MS`). Diagnostics: `events` =
+  `playerLog` (event-log.ts, last 50; e2e reads `window.__webtorEvents()`); log new watchdogs and
+  recoveries there. e2e: `e2e/seek-stress.spec.ts` (`SEEK_STRESS=n` repeats the core streak, printing
+  `RECOVERED` for runs that reopened; the core also runs relay-backed on `relayStack().resumeMagnet`).
 - **A seek during a restart always restarts** (`restarting`, `onSeeking`): until the running restart
   cleared the buffers, `sb.buffered` still shows the media it is about to remove, and a seek "into
   it" was left with nothing (a −5 s right after a +10 s stalled for good).
@@ -579,7 +598,7 @@ urlList: [webseed]})`; `/stats` is polled every 2 s and merged into the peer cou
   No relay set = the original path, untouched. Never log or show the relay URL: the token is a password.
 - Relay e2e: `relayStack()` (e2e/support/fixtures.ts) returns magnets that only a TCP seeder on
   loopback has (no `xs=`/`ws=`): `magnet` (sample.mkv), `aviMagnet` (avi-xvid-ac3.avi),
-  `multiFileMagnet` (the `multi-file/` directory), plus
+  `multiFileMagnet` (the `multi-file/` directory), `resumeMagnet` (the `resume/` directory), plus
   `relayUrl` (a webtor-relay that reaches it) and `noTranscodeRelayUrl` (same, `-no-transcode`)
   (`e2e/support/relay-stack.mjs`, builds both Go commands). The relays find ffmpeg through
   `WEBTOR_RELAY_FFMPEG` or `PATH`; without it the conversion spec skips. Relay test hooks:

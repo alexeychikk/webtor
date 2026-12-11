@@ -82,7 +82,7 @@
   const pct = (f: number) => `${f * 100}%`;
 
   function seekTo(t: number) {
-    scrubbing = video && seekVideo(video, t) ? t : null;
+    scrubbing = video && seekVideo(video, t, 'bar') ? t : null;
   }
 
   function onSeekInput(event: Event) {
