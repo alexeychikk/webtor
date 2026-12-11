@@ -198,6 +198,7 @@ src/lib/subtitles/             subtitle sources, parsers and rendering (ADR 0004
   manager.svelte.ts            selector state; one TextTrack of VTTCues per source; default pick;
                                ASS/SSA → AssOverlay when `assRenderMode` is styled, else its text track
   ass-overlay.ts               JASSUB glue: lazy import, canvas after the <video>, fonts, processChunk
+  ass-worker.ts ass-frame.ts   JASSUB's worker, patched to skip frames whose images didn't change (ADR 0004 "Redraws")
   srt.ts vtt.ts ass.ts         own parsers → SubtitleCue (ass.ts: plain-text fallback of ASS/SSA)
   encoding.ts language.ts tracks.ts   BOM/UTF-8/1251/1252 decode, filename language, default rule
   mkv/                         embedded MKV/WebM subtitles: EBML reader (header, Cues, Attachments),
@@ -223,6 +224,9 @@ docs/decisions/                ADRs
   exactly** (no `^`): `request-cancel.ts` patches its internals (`WebConn.httpRequest` starting its
   fetch synchronously, the bundle's captured `self.fetch`, `Wire.requests`/`cancel`, `_selections`).
   An upgrade re-checks those internals and keeps `e2e/switch-file.spec.ts` green.
+- **JASSUB is pinned exactly** (no `^`): `ass-worker.ts` replaces `ASSRenderer._draw` and wraps
+  `_resizeCanvas`/`_setColorSpace`. An upgrade re-checks them (and whether JASSUB skips unchanged
+  frames itself by then) and keeps `e2e/ass.spec.ts` and the ASS case of `e2e/perf.spec.ts` green.
 - **Mediabunny is pinned exactly** (`mediabunny`, `@mediabunny/*` at the same version, no `^`): the AVI
   demuxer implements internals. Upgrade all together and keep `src/lib/player/avi/demuxer.test.ts` green.
 - AVI scope: H.264 video (non-H.264 → `video-needs-relay`, naming the format). Indexes (`avi/index.ts`):
@@ -358,6 +362,8 @@ docs/decisions/                ADRs
   failed. The default font (Liberation Sans, metric-compatible with Arial) is preloaded in `fonts`:
   a font fetched on demand isn't drawn until the next video frame, which never comes while paused.
   `queryFonts: false` (no local-font prompts, no Google Fonts). Single-threaded without COOP/COEP.
+  Its worker is ours (`ass-worker.ts`: JASSUB's, with `_draw` skipping a frame equal to the last drawn,
+  `assFrameKey`): JASSUB redraws on every video frame, and each canvas frame costs the compositor.
   JASSUB uses `requestVideoFrameCallback` `mediaTime` (element timeline), like the text tracks.
   The remembered choice is `localStorage['webtor:subtitle-language']` (a language code or `off`).
   **Per-video watch state (ADR 0009, `watch-state.ts`)**: `localStorage['webtor:watch:<infohash>:<path>']`
@@ -513,7 +519,8 @@ k − startTime`, seeks look up the keyframe at `t + startTime`. Small holes in 
   `window.__webtorPlaybackQuality()`. `e2e/perf.spec.ts` (chromium + webkit) plays `perf-1080p.mkv`
   over the fixture server (1 MiB pieces for `perf-*`) and over the relay stack's `perf-magnet` via
   `perf-relay-url` (a delay proxy, `PERF_RTT_MS`, default 80), and with its ASS track drawn styled:
-  0 underruns, ahead ≥ half the target, no reopens, < 5 % dropped on Chromium (< 10 % with ASS). Knobs: `PERF_AHEAD_S` (8), `PERF_QUOTA_MB`, `PERF_SECONDS`,
+  0 underruns, ahead ≥ half the target, no reopens, < 5 % dropped on Chromium, with ASS too (counted
+  from after the start, the menu and the overlay's first second). Knobs: `PERF_AHEAD_S` (8), `PERF_QUOTA_MB`, `PERF_SECONDS`,
   `PERF_REPORT=1` (prints the numbers). The relay stack seeds the file only if it existed at start.
   The quota cap (`QuotaState.cap`) falls on hits and grows back as pieces fit at it (`grownCap`).
 - **The start (WebKit/GStreamer, `e2e/start-stress.spec.ts`).** WebKit places a B-frame H.264
