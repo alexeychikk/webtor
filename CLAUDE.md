@@ -481,7 +481,8 @@ k − startTime`, seeks look up the keyframe at `t + startTime`. Small holes in 
     it before the element queues the seek, and `seeking` comes too late). It holds a seek made in
     that window until `ended` (`holdSeek`; a paused element plays the rest to get there, at most
     `HELD_SEEK_MAX_MS`), then runs it and plays on if it was playing (`releaseSeek`). While held,
-    `currentTime` reads the held target, so each key of a streak adds to it. Any other
+    `currentTime` reads the held target, and a written seek's target until it is done (WebKit reads
+    the running one while a newer waits), so each key of a streak adds to it. Any other
     seek on an ended MediaSource reopens it first (`reopen`: `remove()` of nothing past the end);
     the stream ends again at the end.
   - **The lost end.** At the end of the stream, GStreamer MSE tears down its pipeline

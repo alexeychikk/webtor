@@ -192,8 +192,14 @@ TorrentFile ──ByteSource──▶ Mediabunny Input (CustomSource, ALL_FORMAT
     counted a target held inside a range: a spinner for good. It now also counts `appendedToEnd`,
     and a new player never starts in the last second (`startPoint`, `START_BEFORE_END_S`): its own
     first seek to `duration` hangs the same way.
-  - A streak at the end collapsed into one step: a seek held until `ended` (`holdSeek`) left
-    `currentTime` reading the end, so each ← computed from there. It reads the held target now.
+  - Quick streaks lost steps: WebKit reads the running seek's target while a newer write waits,
+    and a seek held until `ended` (`holdSeek`) left `currentTime` reading the end, so the next key
+    computed from a stale time. `currentTime` now reads the held seek, else the written seek until
+    it is done (`pendingSeek`, cleared by a `seeked` with no newer seek running, or a `timeupdate`
+    while not seeking).
+  - Reopening an ended stream for a seek (`reopen`) could make WebKit drop its cached end at once
+    (the "lost end" below), and the seek then failed the player (`InvalidStateError`). The setter
+    checks `endLost` again after `reopen()` and hands the seek to `onLostEnd`.
   - `fail()` saves the target first (`savePosition(at)`), so Retry resumes there, not at the last
     periodic save. Saves read `MsePlayer.position()`, never an element that lost its position.
   - The controller's `diagnostics()` carries `events`: the last 50 player events (`playerLog`,
