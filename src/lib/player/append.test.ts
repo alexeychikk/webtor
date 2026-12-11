@@ -292,6 +292,21 @@ describe('appendChunk under a WebKit-like quota', () => {
     expect(state.maxAhead).toBeLessThan(30);
   }, 30_000);
 
+  it('does not learn a cap from the first hit, made with 30 s still held behind', async () => {
+    // 70 s fit: the 60 s target, then the media played behind it fill the quota at ~10 s. Dropping
+    // what is behind makes room for the whole target again; a cap of 0.8 × 60 s would waste it.
+    const { q, state, produce, runUntil } = setup(70 * BYTES_PER_S);
+    const run = produce(writes(120));
+    await runUntil(() => q.hits > 0);
+    const hitAt = state.t;
+    // By then the buffer ahead filled at the hit has played down to any cap.
+    await runUntil(() => state.t >= hitAt + 12);
+    state.maxAhead = 0;
+    await runUntil(() => state.t >= hitAt + 16);
+    expect(run.error).toBeNull();
+    expect(state.maxAhead).toBeGreaterThan(55);
+  }, 30_000);
+
   it('keeps the buffer ahead near what fits through bitrate peaks (the cap grows back)', async () => {
     // A VBR movie under a quota of ~20 s at its base rate: every high-bitrate scene (3×) hit the
     // quota with less ahead and lowered the learned cap for good, down to MIN_AHEAD_S, so a long

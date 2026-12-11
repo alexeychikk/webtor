@@ -310,12 +310,15 @@ async function appendPiece(
     } catch (err) {
       if (!isQuotaExceeded(err)) throw err;
     }
+    // The first hit came with up to 30 s held behind the playhead (`evictionRange`), which the
+    // tight eviction of the retry frees: what fitted ahead then says little about the room ahead.
+    const behindHeld = attempt === 0 && q.hits === 0;
     q.hits++;
     host.check();
     const now = host.currentTime();
     const ahead = aheadOf(sb.buffered, now);
     // Stay below what fitted from now on, so the next chunks wait in `appendChunk` instead.
-    q.cap = Math.min(q.cap, Math.max(MIN_AHEAD_S, ahead * QUOTA_CAP_FACTOR));
+    if (!behindHeld) q.cap = Math.min(q.cap, Math.max(MIN_AHEAD_S, ahead * QUOTA_CAP_FACTOR));
     // The first retry evicts tightly (behind the playhead, stale ranges ahead).
     if (attempt === 0) continue;
     const stale = host.staleAhead();

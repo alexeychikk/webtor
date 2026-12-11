@@ -43,6 +43,7 @@ async function playFor(page: Page, url: string, magnet: string, name: string) {
     .toBeGreaterThan(0.5);
   const startedAt = Date.now();
   const samples: number[] = [];
+  const busy: number[] = [];
   /** Seconds ahead once the buffer first filled, while the file had more than the target left. */
   const steady: number[] = [];
   let target = AHEAD_S;
@@ -56,6 +57,7 @@ async function playFor(page: Page, url: string, magnet: string, name: string) {
       ended: v.ended,
     }));
     samples.push(q.aheadS);
+    busy.push(q.longTaskMs ?? 0);
     // The quota (PERF_QUOTA_MB) can lower the target the player keeps.
     target = Math.min(AHEAD_S, q.targetAheadS ?? AHEAD_S);
     if ((steady.length || q.aheadS >= target - 1) && t + target + 2 < duration)
@@ -70,7 +72,7 @@ async function playFor(page: Page, url: string, magnet: string, name: string) {
       `perf ${name} ${test.info().project.name}: played to ${lastTime.toFixed(1)} s in ${(
         (Date.now() - startedAt) /
         1000
-      ).toFixed(1)} s; ahead/s ${samples.join(' ')}\n${JSON.stringify(q)}\n${events.join('\n')}`,
+      ).toFixed(1)} s; ahead/s ${samples.join(' ')}; long-task ms ${busy.join(' ')}\n${JSON.stringify(q)}\n${events.join('\n')}`,
     );
   }
   await expect(page.getByTestId('error')).toHaveCount(0);
