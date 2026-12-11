@@ -158,29 +158,42 @@ TorrentFile ──ByteSource──▶ Mediabunny Input (CustomSource, ALL_FORMAT
   `localStorage['webtor:freeze-frames'] = n` stops the counts until `n` freezes were reported (`onFrozen`).
 - **Seek guard (2026-12-11): every recovery lands on the target, and nothing waits unwatched.**
   The owner, on an iPad and through a relay, fast-forwarded 4–5 times; then the time read 0 and
-  the spinner never ended, with no error card. Not reproducible off an iPad, so the paths that end
-  that way were closed in code:
+  the spinner never ended, with no error card. The seek stress spec (`e2e/seek-stress.spec.ts`)
+  reproduced it on WebKit: a forward streak that reaches the end leaves the playhead at `duration`
+  with a `waiting`; `recoverHole` took that for evicted media and restarted there, re-appending the
+  last GOP into the ended stream, and WebKit then sought to 0 by itself (no `currentTime` write)
+  and replayed from there. The player followed the element's time, so nothing knew 0 was wrong.
+  On AVFoundation the same restart can leave the element at 0 with `play()` pending (the "lost
+  end" below, mid-stream). Fixed and guarded:
+  - No hole restart in the last `END_SLACK_S`: the stream ends there (`maybeEndOfStream`).
+  - `MsePlayer` keeps a target (`Target`, `nextTarget`, seek-guard.ts): each `currentTime` write's
+    target, moved on by `timeupdate`. Once the element had a real position (≥ 1 s), a read near 0
+    against a target ≥ 1 s (`positionLost`) marks it lost until the next write: the playhead going
+    on from 0 is no target, `currentTime` reads the target, and a seek nobody wrote to near 0 asks
+    `onStuck` at once (`onSeeking`).
   - A reopen (`reopenFile`) let go of the element's `currentTime` (`seekWhileReopening`) as soon as
     the new player knew where to start, before its keyframe lookup and its MediaSource. The old
-    player had emptied the element, so for that time (seconds on a slow swarm, where the header and
-    the target's pieces are fetched again) it read 0, the time shown went to 0 under the spinner,
-    and a seek made then was lost. The hold now stays until the new player handles seeks itself
-    (its first position is written with the prototype's setter); where the user seeked meanwhile
-    (`startMoved`) it seeks there at once.
+    player had emptied the element, so for that time (seconds on a slow swarm or relay, where the
+    header and the target's pieces are fetched again) it read 0 under the spinner, and a seek made
+    then was lost. The hold now stays until the new player handles seeks itself (its first position
+    is written with the prototype's setter); where the user seeked meanwhile (`startMoved`) it
+    seeks there at once.
   - A new MediaSource that never fires `sourceopen` (10 s while the page shows) fails the open
     instead of leaving the spinner (`SOURCE_OPEN_MS`).
-  - The element losing its position mid-file was only told at the end (`endLost`). `MsePlayer`
-    now keeps a target (`nextTarget`, seek-guard.ts): every `currentTime` write's target, moved on
-    by `timeupdate`, but not by a read near 0 while the target is ≥ 1 s (`positionLost`). The
-    controller's tick runs `MsePlayer.guard()` while the page shows: a MediaSource closed under the
-    element (`sourceclose`, another `src`; also a pipeline failure on its removed SourceBuffers
-    without an element error), a position lost for 2 s (`LOST_AFTER_MS`, once the element had
-    reported a real position, `readyState` ≥ 1: a WebKit reopen's first read can be 0) and an element
-    waiting (`readyState` < 3, not seeking, not ended) on media every SourceBuffer holds
-    (`holdsAt`) for 5 s (`HELD_STUCK_MS`) ask `onStuck` once; the controller reopens at the target,
-    counted like a stuck seek (`nextReopen`), then `playback-failed` with Retry. A stuck seek now
-    also counts a target past the last media of pipelines that appended through the end
-    (`appendedToEnd`). Decode-error reopens and `position()` use the target too.
+  - The controller's tick runs `MsePlayer.guard()` while the page shows: a MediaSource closed under
+    the element (`sourceclose`, another `src`; also a pipeline failure on its removed SourceBuffers
+    without an element error), a position lost for 2 s (`LOST_AFTER_MS`, also read without an
+    event) and an element waiting (`readyState` < 3, not seeking, not ended) on media every
+    SourceBuffer holds (`holdsAt`) for 5 s (`HELD_STUCK_MS`) ask `onStuck` once; the controller
+    reopens at the target, counted like a stuck seek (`nextReopen`), then `playback-failed` with
+    Retry. Decode-error reopens and `position()` use the target too.
+  - A seek to exactly `duration` on a MediaSource whose pipelines appended through the end (a
+    fast-forward streak clamps there) never completed on WebKit, and the stuck-seek watchdog only
+    counted a target held inside a range: a spinner for good. It now also counts `appendedToEnd`,
+    and a new player never starts in the last second (`startPoint`, `START_BEFORE_END_S`): its own
+    first seek to `duration` hangs the same way.
+  - A streak at the end collapsed into one step: a seek held until `ended` (`holdSeek`) left
+    `currentTime` reading the end, so each ← computed from there. It reads the held target now.
   - `fail()` saves the target first (`savePosition(at)`), so Retry resumes there, not at the last
     periodic save. Saves read `MsePlayer.position()`, never an element that lost its position.
   - The controller's `diagnostics()` carries `events`: the last 50 player events (`playerLog`,

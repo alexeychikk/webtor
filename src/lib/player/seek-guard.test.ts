@@ -7,6 +7,7 @@ import {
   holdsAt,
   nextTarget,
   positionLost,
+  seekedTarget,
   startPoint,
   type GuardSample,
   type GuardState,
@@ -31,19 +32,28 @@ describe('positionLost', () => {
 });
 
 describe('nextTarget', () => {
+  const at = (t: number, positioned = true) => ({ t, lost: false, positioned });
   it('follows the playhead', () => {
-    expect(nextTarget(10, 10.25, false)).toBe(10.25);
-    expect(nextTarget(10, 3, false)).toBe(3);
+    expect(nextTarget(at(10), 10.25, false)).toEqual(at(10.25));
+    expect(nextTarget(at(10), 3, false)).toEqual(at(3));
   });
   it('keeps the seek target while seeking', () => {
-    expect(nextTarget(25, 10, true)).toBe(25);
+    expect(nextTarget(at(25), 10, true)).toEqual(at(25));
   });
-  it('keeps the target when the element lost its position (reads 0)', () => {
-    expect(nextTarget(25, 0, false)).toBe(25);
-    expect(nextTarget(25, NaN, false)).toBe(25);
+  it('loses the position when the element reads 0, and keeps it lost as it plays on from there', () => {
+    const lost = nextTarget(at(25), 0, false);
+    expect(lost).toEqual({ t: 25, lost: true, positioned: true });
+    expect(nextTarget(lost, 0.6, false)).toBe(lost);
+    expect(nextTarget(lost, 3, false)).toBe(lost);
+    expect(seekedTarget(lost, 30)).toEqual(at(30));
   });
-  it('follows a playhead near 0 when the target was near 0 too', () => {
-    expect(nextTarget(0, 0.25, false)).toBe(0.25);
+  it('not before the element had a real position (a start or reopen reads 0 first)', () => {
+    expect(nextTarget(at(25, false), 0, false)).toEqual(at(0, false));
+    expect(nextTarget(at(0.2, false), 1.2, false)).toEqual(at(1.2, true));
+  });
+  it('follows a playhead near 0 when the target was near 0 too, and ignores NaN', () => {
+    expect(nextTarget(at(0), 0.25, false)).toEqual(at(0.25));
+    expect(nextTarget(at(25), NaN, false)).toEqual(at(25));
   });
 });
 

@@ -482,3 +482,51 @@ test.describe('seek stress', () => {
     });
   }
 });
+
+test.describe('seek stress on touch', () => {
+  test.use({ hasTouch: true });
+  test.describe.configure({ timeout: 180_000 });
+
+  /** `count` quick taps on a side of the picture (a double-tap streak: 5, 15, 35 s…). */
+  async function tapSide(page: Page, side: 'back' | 'forward', count: number) {
+    const box = (await page.getByTestId('screen').boundingBox())!;
+    const x = box.x + box.width * (side === 'back' ? 0.12 : 0.88);
+    const y = box.y + box.height * 0.3;
+    for (let i = 0; i < count; i++) {
+      await page.touchscreen.tap(x, y);
+      await page.waitForTimeout(80);
+    }
+  }
+
+  test('double-tap streaks and the centre ±5 s buttons land', async ({ page }) => {
+    await open(page, await resumeMagnet(), 'movie.mkv', { ipad: true, slowSeedMs: 100 });
+    await step(page, 'script', 2, 'start');
+    for (const [side, taps, by] of [
+      ['forward', 2, 5],
+      ['forward', 3, 15],
+      ['back', 3, -15],
+      ['forward', 4, 35],
+    ] as const) {
+      // Taps on the picture while the controls show only toggle them.
+      await expect(page.getByTestId('controls')).toBeHidden({ timeout: 10_000 });
+      const from = (await state(page)).t;
+      const target = Math.min(await duration(page), Math.max(0, from + by));
+      await setFloor(page, Math.min(from, target));
+      await tapSide(page, side, taps);
+      // The streak's taps go out as one seek a moment after the last (`SEEK_COALESCE_MS`).
+      await page.waitForTimeout(800);
+      await setFloor(page, target);
+      await lands(page, target, `${taps} taps ${side}`);
+      if (target > 30) await step(page, 'script', 6, 'back to 6 s');
+    }
+    // The centre's ±5 s buttons show with the controls (a tap in the middle).
+    const box = (await page.getByTestId('screen').boundingBox())!;
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height * 0.2);
+    const forward = page.getByTestId('seek-forward');
+    await expect(forward).toBeVisible();
+    const from = (await state(page)).t;
+    for (let i = 0; i < 3; i++) await forward.tap();
+    await setFloor(page, from + 15);
+    await lands(page, from + 15, 'centre +5 s × 3');
+  });
+});

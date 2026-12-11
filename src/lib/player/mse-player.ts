@@ -56,11 +56,12 @@ import {
   GUARD_IDLE,
   guardStep,
   holdsAt,
-  LOST_TARGET_S,
   nextTarget,
   positionLost,
+  seekedTarget,
   startPoint,
   type GuardState,
+  type Target,
   type GuardTrigger,
 } from './seek-guard';
 import { ByteReader } from '../subtitles/mkv/reader';
@@ -383,9 +384,10 @@ export class MsePlayer {
    * Where the playhead should be (`nextTarget`): the last seek's target, moved on by playback, never
    * by the element losing its position. Reopens and failures go back there (ADR 0003 "Seek guard").
    */
-  private target = 0;
-  /** The element reported a real position (≥ `LOST_TARGET_S`) once: a lost one can be told. */
-  private positioned = false;
+  private aim: Target = { t: 0, lost: false, positioned: false };
+  private get target(): number {
+    return this.aim.t;
+  }
   /** The element plays or wants to (its last `play`/`pause`): a reopen plays if it did. */
   private wantsPlay = false;
   private guardState: GuardState = GUARD_IDLE;
@@ -686,7 +688,7 @@ export class MsePlayer {
         // Natively: a reopen's `seekWhileReopening` is still on the element until `listen`.
         player.resumedAt = resumeAt;
         player.initialSeek = resumeAt;
-        player.target = resumeAt;
+        player.aim = seekedTarget(player.aim, resumeAt);
         nativeCurrentTime(video, resumeAt);
       }
       try {
@@ -983,13 +985,16 @@ export class MsePlayer {
       enumerable: true,
       get: () => {
         if (lost()) return this.endedAt!;
-        // Emptied under the player (`guard` reopens it): the target, not the emptied element's 0.
-        return this.detached() ? this.target : (get.call(video) as number);
+        // A held seek (`holdSeek`) is where the element goes: the next key of a streak adds to it.
+        if (this.heldSeek) return this.heldSeek.t;
+        // Emptied under the player or lost its position (`guard` reopens it): the target, not 0.
+        if (this.aim.lost || this.detached()) return this.target;
+        return get.call(video) as number;
       },
       set: (t: number) => {
         if (lost()) return this.recoverLostEnd(t, false);
         t = this.snapToEnd(t) ?? t;
-        if (Number.isFinite(t)) this.target = seekTarget(t, video.duration);
+        if (Number.isFinite(t)) this.aim = seekedTarget(this.aim, seekTarget(t, video.duration));
         if (this.holdSeek(t)) return;
         this.reopen();
         this.seekTo(t);
@@ -1007,7 +1012,7 @@ export class MsePlayer {
       }
       this.endedAt = null;
       // Ended: the element plays from the start.
-      if (nativeEnded.call(video)) this.target = 0;
+      if (nativeEnded.call(video)) this.aim = seekedTarget(this.aim, 0);
       return nativePlay.call(video);
     };
     Object.defineProperty(video, 'currentTime', time);
@@ -1060,6 +1065,7 @@ export class MsePlayer {
       return false;
     }
     const first = this.heldSeek === null;
+    playerLog.add('held-seek', secs(t));
     this.heldSeek = { t, play: first ? !v.paused : this.heldSeek!.play };
     if (first) {
       if (v.paused) void v.play().catch(() => {});
@@ -1105,8 +1111,7 @@ export class MsePlayer {
       () => {
         if (this.video.error) return this.checkFrozen();
         const time = this.nativeTime();
-        if (time >= LOST_TARGET_S) this.positioned = true;
-        if (this.endedAt === null) this.target = nextTarget(this.target, time, this.video.seeking);
+        this.followPlayhead(time);
         this.checkFrozen();
       },
       { signal },
@@ -1314,6 +1319,9 @@ export class MsePlayer {
   private recoverHole() {
     if (this.destroyed || this.video.seeking || this.restarting) return;
     const t = this.video.currentTime;
+    // At the end the stream ends (`maybeEndOfStream`): a restart there re-appends the last GOP into
+    // an ended stream, after which WebKit replayed from 0 (ADR 0003 "Seek guard").
+    if (Number.isFinite(this.duration) && t >= this.duration - END_SLACK_S) return;
     if (!this.pipelines.some((p) => bufferLost(p.sb.buffered, t, p))) return;
     if (Math.abs(t - this.holeRestartAt) < 1) return;
     this.holeRestartAt = t;
@@ -1360,12 +1368,9 @@ export class MsePlayer {
     }
     const closed = this.detached();
     const time = this.nativeTime();
-    const lost =
-      !closed &&
-      this.positioned &&
-      this.endedAt === null &&
-      v.readyState >= HTMLMediaElement.HAVE_METADATA &&
-      positionLost(this.target, time);
+    // Also without a `timeupdate`: a torn-down element reads 0 with no event.
+    if (!closed) this.followPlayhead(time);
+    const lost = !closed && this.aim.lost;
     let waitingWithData = false;
     if (!closed && !lost && !v.seeking && !v.ended && !this.restarting && !this.startGate) {
       try {
@@ -1380,6 +1385,19 @@ export class MsePlayer {
     const { state, trigger } = guardStep(this.guardState, { now, closed, lost, waitingWithData });
     this.guardState = state;
     if (trigger) this.askStuck(trigger);
+  }
+
+  /** `nextTarget` at element time `time`; not while a lost end or a held seek owns the time. */
+  private followPlayhead(time: number) {
+    if (this.endedAt !== null || this.heldSeek) return;
+    const next = nextTarget(this.aim, time, this.video.seeking);
+    if (next.lost && !this.aim.lost) {
+      console.warn(
+        `the element lost its position: ${time.toFixed(2)} s for ${this.target.toFixed(2)} s`,
+      );
+      playerLog.add('position-lost', `${secs(time)} for ${secs(this.target)}`);
+    }
+    this.aim = next;
   }
 
   /** The element no longer plays this player's MediaSource. */
@@ -1537,6 +1555,13 @@ export class MsePlayer {
    */
   private onSeeking() {
     this.seekQueued = false;
+    // A seek nobody wrote, to near 0 (WebKit replaying from 0 by itself): back to the target.
+    const native = this.nativeTime();
+    if (this.pendingSeek === null && this.aim.positioned && positionLost(this.target, native)) {
+      this.aim = { ...this.aim, lost: true };
+      playerLog.add('position-lost', `seek to ${secs(native)} for ${secs(this.target)}`);
+      if (this.askStuck('position-lost')) return;
+    }
     this.reopen();
     const t = this.video.currentTime;
     const initial = this.initialSeek;

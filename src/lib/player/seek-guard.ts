@@ -24,13 +24,28 @@ export function positionLost(target: number, time: number): boolean {
   return target >= LOST_TARGET_S && time < LOST_TIME_S;
 }
 
+/** Where the playhead should be, and whether the element lost it (sticky until the next seek). */
+export interface Target {
+  t: number;
+  /** The element read near 0 against the target (`positionLost`) since the last seek. */
+  lost: boolean;
+  /** The element reported a real position (≥ `LOST_TARGET_S`) since the player opened. */
+  positioned: boolean;
+}
+
+/** A seek written to `t` (any `currentTime` write): the new target. */
+export const seekedTarget = (target: Target, t: number): Target => ({ ...target, t, lost: false });
+
 /**
  * The target after a `timeupdate` at element time `time`: the playhead, except while seeking (the
- * seek's target stands) or when the element lost its position (`positionLost`).
+ * seek's target stands). An element that read near 0 against the target once it had a real
+ * position (`positionLost`) lost it: WebKit replays from 0 by itself, or its media was torn down.
+ * That sticks, and the target stays, until the next seek: a playhead going on from 0 is no target.
  */
-export function nextTarget(target: number, time: number, seeking: boolean): number {
-  if (seeking || !Number.isFinite(time) || positionLost(target, time)) return target;
-  return time;
+export function nextTarget(target: Target, time: number, seeking: boolean): Target {
+  if (target.lost || seeking || !Number.isFinite(time)) return target;
+  if (target.positioned && positionLost(target.t, time)) return { ...target, lost: true };
+  return { t: time, lost: false, positioned: target.positioned || time >= LOST_TARGET_S };
 }
 
 /**
