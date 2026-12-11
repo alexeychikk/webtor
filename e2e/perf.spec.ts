@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { fixtureMagnet, RELAY_STACK_BASE } from './support/fixtures';
+import { selectSubtitle } from './support/player';
 import type { QualitySummary } from '../src/lib/player/playback-quality';
 
 // Playback quality with fast data (ADR 0003 "Playback quality"): perf-1080p.mkv (30 s 1080p
@@ -19,13 +20,18 @@ const AHEAD_S = Number(process.env.PERF_AHEAD_S ?? 8);
 const QUOTA_MB = Number(process.env.PERF_QUOTA_MB ?? 0);
 /** Dropped frames allowed on Chromium (software decode of 1080p on a shared CI machine). */
 const MAX_DROPPED_SHARE = 0.05;
+/**
+ * The same with the styled ASS overlay drawn (JASSUB): ~1 frame a second more in the sandbox's
+ * software GL, ~5–6 % in all (fading cues every 2 s).
+ */
+const MAX_DROPPED_SHARE_ASS = 0.1;
 
 test.skip(!existsSync(FIXTURE), 'no e2e/fixtures/perf-1080p.mkv: run scripts/make-perf-fixture.sh');
 
 const quality = (page: Page) =>
   page.evaluate(() => globalThis.__webtorPlaybackQuality?.() ?? null) as Promise<QualitySummary>;
 
-async function playFor(page: Page, url: string, magnet: string, name: string) {
+async function playFor(page: Page, url: string, magnet: string, name: string, subtitle?: string) {
   test.setTimeout((SECONDS + 90) * 1000);
   await page.addInitScript(
     ({ ahead, quota }) => {
@@ -41,9 +47,11 @@ async function playFor(page: Page, url: string, magnet: string, name: string) {
   await expect
     .poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime), { timeout: 60_000 })
     .toBeGreaterThan(0.5);
+  if (subtitle) await selectSubtitle(page, { value: subtitle });
   const startedAt = Date.now();
   const samples: number[] = [];
   const busy: number[] = [];
+  const dropped: number[] = [];
   /** Seconds ahead once the buffer first filled, while the file had more than the target left. */
   const steady: number[] = [];
   let target = AHEAD_S;
@@ -58,6 +66,7 @@ async function playFor(page: Page, url: string, magnet: string, name: string) {
     }));
     samples.push(q.aheadS);
     busy.push(q.longTaskMs ?? 0);
+    dropped.push(q.droppedFrames ?? 0);
     // The quota (PERF_QUOTA_MB) can lower the target the player keeps.
     target = Math.min(AHEAD_S, q.targetAheadS ?? AHEAD_S);
     if ((steady.length || q.aheadS >= target - 1) && t + target + 2 < duration)
@@ -74,7 +83,7 @@ async function playFor(page: Page, url: string, magnet: string, name: string) {
         1000
       ).toFixed(
         1,
-      )} s; ahead/s ${samples.join(' ')}; long-task ms ${busy.join(' ')}\n${JSON.stringify(q)}\n${events.join('\n')}`,
+      )} s; ahead/s ${samples.join(' ')}; long-task ms ${busy.join(' ')}; dropped ${dropped.join(' ')}\n${JSON.stringify(q)}\n${events.join('\n')}`,
     );
   }
   await expect(page.getByTestId('error')).toHaveCount(0);
@@ -86,7 +95,8 @@ async function playFor(page: Page, url: string, magnet: string, name: string) {
   expect(steady.length).toBeGreaterThan(0);
   expect(Math.min(...steady), `seconds ahead: ${samples.join(' ')}`).toBeGreaterThan(target / 2);
   if (test.info().project.name === 'chromium' && q.totalFrames) {
-    expect(q.droppedFrames! / q.totalFrames).toBeLessThan(MAX_DROPPED_SHARE);
+    const bound = subtitle ? MAX_DROPPED_SHARE_ASS : MAX_DROPPED_SHARE;
+    expect(q.droppedFrames! / q.totalFrames).toBeLessThan(bound);
   }
   return q;
 }
@@ -101,4 +111,11 @@ test('a high-bitrate file over a relay 80 ms away plays without stalls', async (
   const magnet = await res.text();
   const relayUrl = await (await fetch(`${RELAY_STACK_BASE}/perf-relay-url`)).text();
   await playFor(page, `./#relay=${encodeURIComponent(relayUrl)}`, magnet, 'relay');
+});
+
+test('a high-bitrate file with its ASS track drawn plays without stalls', async ({ page }) => {
+  await playFor(page, './', await fixtureMagnet('perf-1080p.mkv'), 'ass', 'embedded:4');
+  if (test.info().project.name === 'chromium') {
+    await expect(page.getByTestId('ass-canvas')).toBeAttached();
+  }
 });

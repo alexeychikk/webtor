@@ -69,7 +69,9 @@ TorrentFile ──ByteSource──▶ Mediabunny Input (CustomSource, ALL_FORMAT
   `scripts/make-perf-fixture.sh`: 30 s 1080p ~20 Mbit/s H.264 + AC-3 5.1 + ASS, buffer target cut
   to 8 s for steady-state refills, the relay behind an 80 ms proxy): Chromium and WebKit kept the
   target with 0 underruns, ≤ 2.5 % dropped frames, no reopens and a main thread ~94 % idle after
-  the start-up burst (long tasks up to ~0.4 s there only); evictions re-downloaded ≤ 2 MiB. So the
+  the start-up burst (long tasks up to ~0.4 s there only); evictions re-downloaded ≤ 2 MiB. The
+  styled ASS overlay (JASSUB, fading cues every 2 s) costs ~1 dropped frame a second on Chromium
+  with the sandbox's software GL (~5.5 % in all), and no stalls. So the
   download, relay and CPU keep up. The cause was the quota cap: it only ever went down, and every
   hit in a high-bitrate scene lowered it, so a long VBR movie under Safari's ~105 MB per
   SourceBuffer ended up ~3 s ahead (`MIN_AHEAD_S`), where any network or relay hiccup stalls

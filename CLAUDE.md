@@ -512,8 +512,8 @@ k − startTime`, seeks look up the keyframe at `t + startTime`. Small holes in 
   long tasks, evicted/re-downloaded bytes; in `diagnostics().playbackQuality` and
   `window.__webtorPlaybackQuality()`. `e2e/perf.spec.ts` (chromium + webkit) plays `perf-1080p.mkv`
   over the fixture server (1 MiB pieces for `perf-*`) and over the relay stack's `perf-magnet` via
-  `perf-relay-url` (a delay proxy, `PERF_RTT_MS`, default 80): 0 underruns, ahead ≥ half the target,
-  no reopens, < 5 % dropped on Chromium. Knobs: `PERF_AHEAD_S` (8), `PERF_QUOTA_MB`, `PERF_SECONDS`,
+  `perf-relay-url` (a delay proxy, `PERF_RTT_MS`, default 80), and with its ASS track drawn styled:
+  0 underruns, ahead ≥ half the target, no reopens, < 5 % dropped on Chromium (< 10 % with ASS). Knobs: `PERF_AHEAD_S` (8), `PERF_QUOTA_MB`, `PERF_SECONDS`,
   `PERF_REPORT=1` (prints the numbers). The relay stack seeds the file only if it existed at start.
   The quota cap (`QuotaState.cap`) falls on hits and grows back as pieces fit at it (`grownCap`).
 - **The start (WebKit/GStreamer, `e2e/start-stress.spec.ts`).** WebKit places a B-frame H.264
