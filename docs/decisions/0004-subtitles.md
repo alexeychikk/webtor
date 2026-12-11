@@ -40,8 +40,8 @@ SRT and ASS tracks don't appear in `getTracks()`). So we keep a small EBML reade
   (`video.addTextTrack('subtitles', label, lang)`) with `VTTCue`s. Mode is `showing` or `disabled`.
   This works in native fullscreen, including iOS. Text tracks can't be removed: keep one per source
   and clear its cues instead.
-- **ASS/SSA** → **JASSUB `^2.5`** (libass wasm, worker + OffscreenCanvas; falls back to single-thread
-  without cross-origin isolation), lazy-loaded with Vite `?worker&url` / `?url` imports. Feed it the
+- **ASS/SSA** → **JASSUB 2.5** (libass wasm, worker + OffscreenCanvas; falls back to single-thread without
+  cross-origin isolation; pinned exactly, as our worker patches it: see "Redraws"), lazy-loaded with Vite `?worker&url` / `?url` imports. Feed it the
   `CodecPrivate` header (or the sidecar file) and add dialogue events as the scanner finds them, as
   raw Matroska block payloads through libass's `processChunk` (which drops duplicates by ReadOrder).
   Fonts come from MKV attachments plus JASSUB's bundled default (Liberation Sans, preloaded, so the
@@ -51,6 +51,13 @@ SRT and ASS tracks don't appear in `getTracks()`). So we keep a small EBML reade
   fullscreen (iOS Safari), render ASS as text instead: strip `{\…}` tags and use VTTCue. The same
   text track is shown while the bare video is fullscreen anyway (a browser's own control), and if
   JASSUB fails to load.
+- **Redraws (2026-12-11):** JASSUB 2.5 redraws its canvas on every video frame, even when libass
+  returns the same picture, and every new canvas frame is composited over the video. At 1080p in
+  software GL that dropped 15–20 % of the video's frames against 5 % without the overlay. Our worker
+  entry (`ass-worker.ts`) patches `ASSRenderer._draw` to skip a frame whose images (address, size,
+  position, colour: `assFrameKey`) equal the last drawn ones, unless JASSUB forces a repaint; a
+  resize or colour-space change always draws. The render size doesn't matter: it cost the
+  compositing of each frame, not libass.
 - **Sidecar / upload decoding:** BOM if present → UTF-8 (fatal) → windows-1251 if the text scores as
   Cyrillic → windows-1252. Own small SRT/VTT parsers (unit-tested); no dependency.
 - **Sidecar matching:** files whose basename starts with the video's basename come first, then the rest

@@ -5,7 +5,7 @@
  * worker. Times are on the element timeline, like the text tracks.
  */
 import type JASSUB from 'jassub';
-import workerUrl from 'jassub/dist/worker/worker.js?worker&url';
+import workerUrl from './ass-worker.ts?worker&url';
 import wasmUrl from 'jassub/dist/wasm/jassub-worker.wasm?url';
 import modernWasmUrl from 'jassub/dist/wasm/jassub-worker-modern.wasm?url';
 import defaultFontUrl from 'jassub/dist/default.woff2?url';

@@ -18,13 +18,15 @@ const FIXTURE = resolve(import.meta.dirname, 'fixtures/perf-1080p.mkv');
 const SECONDS = Number(process.env.PERF_SECONDS ?? 20);
 const AHEAD_S = Number(process.env.PERF_AHEAD_S ?? 8);
 const QUOTA_MB = Number(process.env.PERF_QUOTA_MB ?? 0);
-/** Dropped frames allowed on Chromium (software decode of 1080p on a shared CI machine). */
-const MAX_DROPPED_SHARE = 0.05;
 /**
- * The same with the styled ASS overlay drawn (JASSUB): ~1 frame a second more in the sandbox's
- * software GL, ~5–6 % in all (fading cues every 2 s).
+ * Dropped frames allowed on Chromium while it plays (software decode of 1080p on a shared CI
+ * machine), with or without the styled ASS overlay (it draws only frames whose picture changed: ADR
+ * 0004 "Redraws"). Counted from when the measuring starts: the start of playback, opening the menu
+ * and the overlay's first second (wasm, fonts) drop frames once, which says nothing about playing on.
  */
-const MAX_DROPPED_SHARE_ASS = 0.1;
+const MAX_DROPPED_SHARE = 0.05;
+/** How long the overlay draws before the measuring starts. */
+const OVERLAY_SETTLE_MS = 1000;
 
 test.skip(!existsSync(FIXTURE), 'no e2e/fixtures/perf-1080p.mkv: run scripts/make-perf-fixture.sh');
 
@@ -47,7 +49,15 @@ async function playFor(page: Page, url: string, magnet: string, name: string, su
   await expect
     .poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime), { timeout: 60_000 })
     .toBeGreaterThan(0.5);
-  if (subtitle) await selectSubtitle(page, { value: subtitle });
+  const chromium = test.info().project.name === 'chromium';
+  if (subtitle) {
+    await selectSubtitle(page, { value: subtitle });
+    if (chromium) {
+      await expect(page.getByTestId('ass-canvas')).toBeAttached({ timeout: 20_000 });
+      await page.waitForTimeout(OVERLAY_SETTLE_MS);
+    }
+  }
+  const before = await quality(page);
   const startedAt = Date.now();
   const samples: number[] = [];
   const busy: number[] = [];
@@ -75,6 +85,9 @@ async function playFor(page: Page, url: string, magnet: string, name: string, su
     if (ended) break;
   }
   const q = await quality(page);
+  const droppedShare = q.totalFrames
+    ? (q.droppedFrames! - before.droppedFrames!) / (q.totalFrames - before.totalFrames!)
+    : null;
   const events = await page.evaluate(() => globalThis.__webtorEvents?.() ?? []);
   if (process.env.PERF_REPORT) {
     console.log(
@@ -83,7 +96,7 @@ async function playFor(page: Page, url: string, magnet: string, name: string, su
         1000
       ).toFixed(
         1,
-      )} s; ahead/s ${samples.join(' ')}; long-task ms ${busy.join(' ')}; dropped ${dropped.join(' ')}\n${JSON.stringify(q)}\n${events.join('\n')}`,
+      )} s; dropped while playing ${((droppedShare ?? 0) * 100).toFixed(1)} %; ahead/s ${samples.join(' ')}; long-task ms ${busy.join(' ')}; dropped ${dropped.join(' ')}\n${JSON.stringify(q)}\n${events.join('\n')}`,
     );
   }
   await expect(page.getByTestId('error')).toHaveCount(0);
@@ -94,9 +107,8 @@ async function playFor(page: Page, url: string, magnet: string, name: string, su
   // The buffer stays near its target: refills keep up with the playhead.
   expect(steady.length).toBeGreaterThan(0);
   expect(Math.min(...steady), `seconds ahead: ${samples.join(' ')}`).toBeGreaterThan(target / 2);
-  if (test.info().project.name === 'chromium' && q.totalFrames) {
-    const bound = subtitle ? MAX_DROPPED_SHARE_ASS : MAX_DROPPED_SHARE;
-    expect(q.droppedFrames! / q.totalFrames).toBeLessThan(bound);
+  if (chromium && droppedShare !== null) {
+    expect(droppedShare, `dropped ${dropped.join(' ')}`).toBeLessThan(MAX_DROPPED_SHARE);
   }
   return q;
 }
@@ -115,7 +127,4 @@ test('a high-bitrate file over a relay 80 ms away plays without stalls', async (
 
 test('a high-bitrate file with its ASS track drawn plays without stalls', async ({ page }) => {
   await playFor(page, './', await fixtureMagnet('perf-1080p.mkv'), 'ass', 'embedded:4');
-  if (test.info().project.name === 'chromium') {
-    await expect(page.getByTestId('ass-canvas')).toBeAttached();
-  }
 });
