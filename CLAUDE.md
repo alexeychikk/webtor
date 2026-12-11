@@ -575,7 +575,9 @@ k − startTime`, seeks look up the keyframe at `t + startTime`. Small holes in 
   unless asked; `fail()` saves it (Retry resumes there). The controller's tick runs `player.guard()`
   (page visible): MediaSource closed under the element, position lost for 2 s, or waiting on media
   every SourceBuffer holds (`holdsAt`) for 5 s → `onStuck` → `reopenFile` at the target, counted by
-  `nextReopen`. A stuck seek also counts a target past the last media of finished pipelines
+  `nextReopen`. So does a pipeline's `InvalidStateError` ≤ 5 s after a seek reopened the ended stream
+  (`endReopenFailed`: WebKit dropped its end there; the element's 0 right after a reopen is no signal,
+  it is transient in `seek-tail`). A stuck seek also counts a target past the last media of finished pipelines
   (`appendedToEnd`), and a new player starts ≥ 1 s before the end (`startPoint`): WebKit never completes
   a fresh MediaSource's seek to `duration`. A reopen keeps `seekWhileReopening` on the element until the
   new player handles seeks (`startMoved`), so the time shown never drops to the emptied element's 0 and

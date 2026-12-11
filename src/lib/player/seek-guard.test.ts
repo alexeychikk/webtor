@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   atMediaEnd,
+  END_REOPEN_FAIL_MS,
+  endReopenFailed,
   GUARD_IDLE,
   HELD_STUCK_MS,
   LOST_AFTER_MS,
@@ -155,5 +157,24 @@ describe('atMediaEnd', () => {
     expect(atMediaEnd(39.6, 40)).toBe(true);
     expect(atMediaEnd(39, 40)).toBe(false);
     expect(atMediaEnd(39, NaN)).toBe(false);
+  });
+});
+
+describe('endReopenFailed', () => {
+  const invalid = new DOMException('The object is in an invalid state.', 'InvalidStateError');
+  it('is an InvalidStateError soon after a seek reopened the ended stream', () => {
+    expect(endReopenFailed(invalid, 1000, 1000)).toBe(true);
+    expect(endReopenFailed(invalid, 1000, 1000 + END_REOPEN_FAIL_MS)).toBe(true);
+  });
+  it('never without such a reopen, or long after it', () => {
+    expect(endReopenFailed(invalid, null, 1000)).toBe(false);
+    expect(endReopenFailed(invalid, 1000, 1001 + END_REOPEN_FAIL_MS)).toBe(false);
+    expect(endReopenFailed(invalid, 2000, 1000)).toBe(false);
+  });
+  it('never for other failures', () => {
+    expect(endReopenFailed(new Error('demux failed'), 1000, 1200)).toBe(false);
+    expect(endReopenFailed(new DOMException('full', 'QuotaExceededError'), 1000, 1200)).toBe(false);
+    expect(endReopenFailed('InvalidStateError', 1000, 1200)).toBe(false);
+    expect(endReopenFailed(null, 1000, 1200)).toBe(false);
   });
 });

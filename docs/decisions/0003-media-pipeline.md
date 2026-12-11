@@ -217,11 +217,15 @@ TorrentFile ──ByteSource──▶ Mediabunny Input (CustomSource, ALL_FORMAT
     computed from a stale time. `currentTime` now reads the held seek, else the written seek until
     it is done (`pendingSeek`, cleared by a `seeked` with no newer seek running, or a `timeupdate`
     while not seeking).
-  - Open: reopening an ended stream for a seek (`reopen`) can make WebKit drop its cached end
-    (the element reads 0), and that seek can then fail the player (`InvalidStateError`, ~1 in 25
-    loop runs here). Handing such seeks to `onLostEnd` misfired: GStreamer reads 0 for a moment
-    after most reopens and the seek still works (`e2e/seek-tail.spec.ts`). It ends in the error card,
-    and Retry resumes at the target.
+  - Reopening an ended stream for a seek (`reopen`) can make WebKit drop its cached end (the
+    element reads 0), and that seek's restart then failed the player with `InvalidStateError`
+    (~1 in 25 loop runs at first, rarer since): the error card, though Retry resumed at the
+    target. The 0 is no signal: GStreamer reads 0 for a moment after most reopens and the seek still
+    works (`e2e/seek-tail.spec.ts`), so handing such seeks to `onLostEnd` added reopens there. The
+    failure is: an `InvalidStateError` from a pipeline within `END_REOPEN_FAIL_MS` (5 s) of that
+    reopen, with no element error (`endReopenFailed`), asks `onStuck` (`end-reopen-failed`); the
+    controller reopens at the target, counted like a stuck seek (`nextReopen`). A closed MediaSource
+    keeps its own path (`media-closed`). e2e: the seek stress spec refuses the restart's `abort()`.
   - `fail()` saves the target first (`savePosition(at)`), so Retry resumes there, not at the last
     periodic save. Saves read `MsePlayer.position()`, never an element that lost its position.
   - The controller's `diagnostics()` carries `events`: the last 50 player events (`playerLog`,
