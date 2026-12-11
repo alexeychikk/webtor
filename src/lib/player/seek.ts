@@ -1,6 +1,7 @@
 /** Seek bar data (pure, see seek.test.ts): which parts of the file are downloaded and buffered. */
 import { END_SNAP_S, type Ranges } from './buffer';
 import type { ByteRange } from './byte-window';
+import { playerLog, secs } from './event-log';
 
 /** Parts of a file as fractions of its length (or duration), `[start, end)`, sorted, merged. */
 export type FractionRanges = readonly (readonly [number, number])[];
@@ -77,11 +78,15 @@ export function endSeekRedundant(
   return target >= edge && (ended || current >= edge);
 }
 
+/** Which control made a seek (the diagnostics log, `playerLog`). */
+export type SeekSource = 'bar' | 'key' | 'centre' | 'double-tap' | 'hold';
+
 /**
  * Seeks `video` to `t` for our controls (seek bar, keys, double-tap), unless `endSeekRedundant`.
  * False when it skipped the seek (no `seeked` follows).
  */
-export function seekVideo(video: HTMLVideoElement, t: number): boolean {
+export function seekVideo(video: HTMLVideoElement, t: number, source?: SeekSource): boolean {
+  if (source) playerLog.add(`seek-${source}`, `${secs(video.currentTime)}→${secs(t)}`);
   if (endSeekRedundant(video.currentTime, t, video.duration, video.ended)) return false;
   video.currentTime = t;
   return true;
@@ -103,8 +108,10 @@ export function reopenAt(t: number): number | null {
 
 /**
  * While a file opens again (`reopenFile`), `video.currentTime` reads and writes `reopen.at`, so a
- * seek in that time (a key of a streak) moves where it reopens instead of being lost. Release it
- * once the new player reads where to start; it leaves an accessor that replaced it alone.
+ * seek in that time (a key of a streak) moves where it reopens instead of being lost, and the time
+ * shown stays on the target, never the emptied element's 0. It stays until the new player handles
+ * seeks itself (`MsePlayer` `startMoved`), which then goes where `reopen.at` moved; releasing it
+ * leaves an accessor that replaced it alone.
  */
 export function seekWhileReopening(
   video: HTMLVideoElement,

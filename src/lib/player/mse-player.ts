@@ -51,6 +51,18 @@ import {
 import { aheadWithin } from '../torrent/piece-window';
 import { ByteWindow, trackedSource, type ByteRange, type ReadRole } from './byte-window';
 import { stereoDownmixer } from './downmix';
+import { playerLog, secs } from './event-log';
+import {
+  GUARD_IDLE,
+  guardStep,
+  holdsAt,
+  LOST_TARGET_S,
+  nextTarget,
+  positionLost,
+  startPoint,
+  type GuardState,
+  type GuardTrigger,
+} from './seek-guard';
 import { ByteReader } from '../subtitles/mkv/reader';
 import { readCuePoints, readMkvHeader } from '../subtitles/mkv/header';
 import {
@@ -140,6 +152,8 @@ export function mediaSourceClass(): { MS: typeof MediaSource; managed: boolean }
 class StalePipeline extends Error {}
 
 const SEEK_DEBOUNCE_MS = 150;
+/** A new MediaSource that doesn't open this soon (ms) never will: the open fails (Retry). */
+const SOURCE_OPEN_MS = 10_000;
 /** Bit rate of the silence after an audio track that ends before the video (`fillSilence`). */
 const SILENCE_BITRATE = 64_000;
 /** `MediaError.MEDIA_ERR_DECODE`. */
@@ -275,6 +289,11 @@ interface RemoteState {
   cuts: number;
 }
 
+/** Sets the element's time with the prototype's setter, past any own accessor on it. */
+function nativeCurrentTime(video: HTMLMediaElement, t: number) {
+  Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')?.set?.call(video, t);
+}
+
 export interface MsePlayerOptions {
   /** Fatal error after `open` resolved (pipeline or media element failure). */
   onError(err: PlaybackError): void;
@@ -322,6 +341,18 @@ export interface MsePlayerOptions {
    */
   onFrozen?(t: number, rendered: boolean): void;
   /**
+   * The seek guard (ADR 0003 "Seek guard", `guardStep`) found the element no longer going to the
+   * target `t`: its MediaSource closed under it, it lost its position (reads 0), or it waits on
+   * media every SourceBuffer holds. The owner opens the file again at `t`, playing if `play`.
+   * Asked at most once per player.
+   */
+  onStuck?(t: number, play: boolean, trigger: GuardTrigger): void;
+  /**
+   * Asked once the player handles seeks itself (after `startAt`): where the start moved meanwhile
+   * (a seek during a reopen, `seekWhileReopening`), null = 0; undefined = it did not.
+   */
+  startMoved?(): number | null | undefined;
+  /**
    * Bytes the piece store may hold (ADR 0012): the ahead target shrinks so that much media at the
    * file's mean rate fits (`aheadWithin`).
    */
@@ -348,8 +379,20 @@ export class MsePlayer {
   private restarting = 0;
   /** `onDecodeError` was asked (once per player). */
   private decodeErrorAsked = false;
-  /** The element's time at its last `seeking` or `timeupdate`; null before either. */
-  private lastTime: number | null = null;
+  /**
+   * Where the playhead should be (`nextTarget`): the last seek's target, moved on by playback, never
+   * by the element losing its position. Reopens and failures go back there (ADR 0003 "Seek guard").
+   */
+  private target = 0;
+  /** The element reported a real position (≥ `LOST_TARGET_S`) once: a lost one can be told. */
+  private positioned = false;
+  /** The element plays or wants to (its last `play`/`pause`): a reopen plays if it did. */
+  private wantsPlay = false;
+  private guardState: GuardState = GUARD_IDLE;
+  /** `onStuck` was asked (once per player). */
+  private guardAsked = false;
+  /** The element's own `currentTime` getter (`interceptSeeks`). */
+  private nativeTime: () => number = () => this.video.currentTime;
   /**
    * The target of the element's seek that has not completed: set as it is written (`seekTo`; a
    * decode error can come before `seeking`), cleared by `seeked`.
@@ -559,7 +602,8 @@ export class MsePlayer {
       bytes.restart();
       // Resume: both pipelines start at the keyframe before the resume point, so nothing is
       // fetched from the start of the file. The relay converts from the exact time (ffmpeg -ss).
-      const resumeAt = avi?.indexMode === 'scan' ? null : (opts.startAt?.(duration) ?? null);
+      const resumeAt =
+        avi?.indexMode === 'scan' ? null : startPoint(opts.startAt?.(duration) ?? null, duration);
       let k = tl.startTime;
       if (resumeAt !== null && !remote) {
         const key = await new mb.EncodedPacketSink(videoTrack).getKeyPacket(
@@ -576,11 +620,31 @@ export class MsePlayer {
       if (managed) video.disableRemotePlayback = true;
       if (opts.isStale?.()) throw new PlaybackError('playback-failed', 'superseded');
       const objectUrl = URL.createObjectURL(mediaSource);
-      const opened = new Promise((resolve) =>
-        mediaSource.addEventListener('sourceopen', resolve, { once: true }),
-      );
+      let openTimer: ReturnType<typeof setTimeout> | undefined;
+      const opened = new Promise<void>((resolve, reject) => {
+        mediaSource.addEventListener('sourceopen', () => resolve(), { once: true });
+        // Counted while the page shows: a hidden tab may hold its media back.
+        const wait = () => {
+          openTimer = setTimeout(() => {
+            if (document.visibilityState === 'hidden') return wait();
+            reject(new PlaybackError('playback-failed', 'the MediaSource never opened'));
+          }, SOURCE_OPEN_MS);
+        };
+        wait();
+      });
       video.src = objectUrl;
-      await opened;
+      try {
+        await opened;
+      } catch (err) {
+        if (video.src === objectUrl) {
+          video.removeAttribute('src');
+          video.load();
+        }
+        URL.revokeObjectURL(objectUrl);
+        throw err;
+      } finally {
+        clearTimeout(openTimer);
+      }
       if (Number.isFinite(duration)) mediaSource.duration = duration;
 
       const player = new MsePlayer(
@@ -619,9 +683,11 @@ export class MsePlayer {
       if (resumeAt !== null) {
         // Before any media: the element keeps it as its start position and seeks there once the
         // init segments are in (one `seeking`, see `onSeeking`).
+        // Natively: a reopen's `seekWhileReopening` is still on the element until `listen`.
         player.resumedAt = resumeAt;
         player.initialSeek = resumeAt;
-        video.currentTime = resumeAt;
+        player.target = resumeAt;
+        nativeCurrentTime(video, resumeAt);
       }
       try {
         try {
@@ -634,6 +700,12 @@ export class MsePlayer {
           throw new PlaybackError('unsupported-video-codec', String(err));
         }
         player.listen();
+        const asked = opts.startMoved?.();
+        const moved = asked === undefined ? undefined : startPoint(asked, duration);
+        if (moved !== undefined && moved !== resumeAt) {
+          playerLog.add('start-moved', `${secs(resumeAt ?? 0)}→${secs(moved ?? 0)}`);
+          video.currentTime = moved ?? 0;
+        }
         if (player.pipelines.length > 1) player.closeStartGate();
         for (const p of player.pipelines) {
           await player.startPipeline(p, await player.startOf(p, k), p.gen);
@@ -896,8 +968,10 @@ export class MsePlayer {
     const { get, set } = native;
     const video = this.video;
     const nativePlay = proto.play;
+    this.nativeTime = () => get.call(video) as number;
     this.seekTo = (t) => {
       this.endedAt = null;
+      playerLog.add('seek', `${secs(get.call(video) as number)}→${secs(t)}`);
       set.call(video, t);
       this.pendingSeek = seekTarget(t, video.duration);
       this.seekQueued = video.seeking;
@@ -907,10 +981,15 @@ export class MsePlayer {
     const time: PropertyDescriptor = {
       configurable: true,
       enumerable: true,
-      get: () => (lost() ? this.endedAt! : (get.call(video) as number)),
+      get: () => {
+        if (lost()) return this.endedAt!;
+        // Emptied under the player (`guard` reopens it): the target, not the emptied element's 0.
+        return this.detached() ? this.target : (get.call(video) as number);
+      },
       set: (t: number) => {
         if (lost()) return this.recoverLostEnd(t, false);
         t = this.snapToEnd(t) ?? t;
+        if (Number.isFinite(t)) this.target = seekTarget(t, video.duration);
         if (this.holdSeek(t)) return;
         this.reopen();
         this.seekTo(t);
@@ -927,6 +1006,8 @@ export class MsePlayer {
         return Promise.resolve();
       }
       this.endedAt = null;
+      // Ended: the element plays from the start.
+      if (nativeEnded.call(video)) this.target = 0;
       return nativePlay.call(video);
     };
     Object.defineProperty(video, 'currentTime', time);
@@ -961,6 +1042,7 @@ export class MsePlayer {
       this.lostEndRequest = null;
       if (this.destroyed) return;
       const at = request.t >= this.endedAt! - 0.001 && request.play ? 0 : request.t;
+      playerLog.add('lost-end', `→${secs(at)}${request.play ? ' play' : ''}`);
       this.opts.onLostEnd?.(at, request.play);
     });
   }
@@ -1011,11 +1093,9 @@ export class MsePlayer {
     }
     this.video.addEventListener('seeking', () => this.armStuckSeek(), { signal });
     this.video.addEventListener('seeked', () => this.disarmStuckSeek(), { signal });
-    this.video.addEventListener(
-      'seeking',
-      () => (this.lastTime = this.pendingSeek ??= this.video.currentTime),
-      { signal },
-    );
+    this.video.addEventListener('seeking', () => (this.pendingSeek ??= this.video.currentTime), {
+      signal,
+    });
     this.video.addEventListener('seeked', () => (this.pendingSeek = null), { signal });
     for (const ev of ['seeked', 'emptied']) {
       this.video.addEventListener(ev, () => (this.seekQueued = false), { signal });
@@ -1023,11 +1103,17 @@ export class MsePlayer {
     this.video.addEventListener(
       'timeupdate',
       () => {
-        if (!this.video.error) this.lastTime = this.video.currentTime;
+        if (this.video.error) return this.checkFrozen();
+        const time = this.nativeTime();
+        if (time >= LOST_TARGET_S) this.positioned = true;
+        if (this.endedAt === null) this.target = nextTarget(this.target, time, this.video.seeking);
         this.checkFrozen();
       },
       { signal },
     );
+    this.video.addEventListener('play', () => (this.wantsPlay = true), { signal });
+    this.video.addEventListener('pause', () => (this.wantsPlay = false), { signal });
+    this.logEvents();
     this.countPresentedFrames();
     this.video.addEventListener('loadedmetadata', () => this.jumpGap(), { signal });
     this.video.addEventListener(
@@ -1076,7 +1162,8 @@ export class MsePlayer {
     if (this.mediaSource.readyState === 'closed' && !this.video.error) {
       this.awaitingElementError = true;
       setTimeout(() => {
-        if (!this.video.error) this.report(err);
+        if (this.video.error) return;
+        if (!this.askStuck('media-closed')) this.report(err);
       }, ELEMENT_ERROR_WAIT_MS);
       return;
     }
@@ -1101,6 +1188,7 @@ export class MsePlayer {
     this.decodeErrorAsked = true;
     const t = this.playhead();
     console.warn(`decode error at ${t.toFixed(2)} s:`, e.message);
+    playerLog.add('decode-error', `${secs(t)} ${e.message}`);
     this.opts.onDecodeError(t);
     return true;
   }
@@ -1108,13 +1196,10 @@ export class MsePlayer {
   /**
    * Where a reopen goes after a decode error. A failed WebKit element reads its last played time
    * during a seek, and 0 if it started at a resume point (a reopen, whose first `timeupdate` can
-   * read 0 too): so the pending seek's target, else the first of the element's time, its last known
-   * one and the resume point that is past 0.
+   * read 0 too): so the pending seek's target, else the target (`nextTarget` ignores those reads).
    */
   private playhead(): number {
-    if (this.pendingSeek !== null) return this.pendingSeek;
-    const known = [this.video.currentTime, this.lastTime, this.resumedAt];
-    return known.find((t): t is number => t !== null && t > 0) ?? 0;
+    return this.pendingSeek ?? this.target;
   }
 
   private armStuckSeek() {
@@ -1131,17 +1216,19 @@ export class MsePlayer {
 
   /**
    * Still seeking `STUCK_SEEK_MS` later: stuck if every SourceBuffer holds the target (the
-   * element's own `buffered` can read empty while WebKit seeks), else the data is still on its way,
+   * element's own `buffered` can read empty while WebKit seeks), or every pipeline appended through
+   * the end and the target is past its last media (`appendedToEnd`: a seek to the end that never
+   * ends the element), else the data is still on its way,
    * so look again later. A seek held for the end (`holdSeek`) waits for `ended` instead.
    */
   private checkStuckSeek() {
     const v = this.video;
     if (this.destroyed || !v.seeking) return;
     const t = v.currentTime;
-    if (this.heldSeek || !this.pipelines.every((p) => isBuffered(p.sb.buffered, t))) {
-      return this.armStuckSeek();
-    }
+    const held = this.pipelines.every((p) => isBuffered(p.sb.buffered, t)) || this.appendedToEnd(t);
+    if (this.heldSeek || !held) return this.armStuckSeek();
     this.stuckSeekTimer = null;
+    playerLog.add('stuck-seek', secs(t));
     this.opts.onStuckSeek?.(t);
   }
 
@@ -1230,6 +1317,7 @@ export class MsePlayer {
     if (!this.pipelines.some((p) => bufferLost(p.sb.buffered, t, p))) return;
     if (Math.abs(t - this.holeRestartAt) < 1) return;
     this.holeRestartAt = t;
+    playerLog.add('hole', secs(t));
     void this.restartAt(t);
   }
 
@@ -1256,6 +1344,82 @@ export class MsePlayer {
       this.mediaSource.readyState !== 'closed' &&
       this.video.src === this.objectUrl
     );
+  }
+
+  /**
+   * The seek guard (ADR 0003 "Seek guard"), on the owner's tick while the page is visible: asks
+   * `onStuck` when the MediaSource closed under the element, the element lost its position
+   * (`positionLost`) or it waits on media every SourceBuffer holds (`guardStep`).
+   */
+  guard(now = performance.now()): void {
+    if (this.destroyed || this.guardAsked || !this.opts.onStuck) return;
+    const v = this.video;
+    if (document.visibilityState !== 'visible' || v.error || this.reported) {
+      this.guardState = GUARD_IDLE;
+      return;
+    }
+    const closed = this.detached();
+    const time = this.nativeTime();
+    const lost =
+      !closed &&
+      this.positioned &&
+      this.endedAt === null &&
+      v.readyState >= HTMLMediaElement.HAVE_METADATA &&
+      positionLost(this.target, time);
+    let waitingWithData = false;
+    if (!closed && !lost && !v.seeking && !v.ended && !this.restarting && !this.startGate) {
+      try {
+        waitingWithData =
+          v.readyState < HTMLMediaElement.HAVE_FUTURE_DATA &&
+          this.pipelines.length > 0 &&
+          this.pipelines.every((p) => holdsAt(p.sb.buffered, time, this.duration));
+      } catch {
+        waitingWithData = false;
+      }
+    }
+    const { state, trigger } = guardStep(this.guardState, { now, closed, lost, waitingWithData });
+    this.guardState = state;
+    if (trigger) this.askStuck(trigger);
+  }
+
+  /** The element no longer plays this player's MediaSource. */
+  private detached(): boolean {
+    return (
+      !this.destroyed &&
+      (this.mediaSource.readyState === 'closed' || this.video.src !== this.objectUrl)
+    );
+  }
+
+  /** `onStuck` at the target (once per player): false when there is none to ask. */
+  private askStuck(trigger: GuardTrigger): boolean {
+    if (this.destroyed || this.guardAsked || !this.opts.onStuck) return false;
+    this.guardAsked = true;
+    const t = this.playhead();
+    const play = this.wantsPlay || !this.video.paused;
+    console.warn(`seek guard: ${trigger} at ${t.toFixed(2)} s, opening the file again`);
+    playerLog.add('guard', `${trigger} →${secs(t)}${play ? ' play' : ''}`);
+    this.opts.onStuck(t, play, trigger);
+    return true;
+  }
+
+  /** MediaSource, ManagedMediaSource and element events for the diagnostics log (`playerLog`). */
+  private logEvents() {
+    const { signal } = this.abort;
+    const v = this.video;
+    for (const e of ['sourceclose', 'sourceended', 'startstreaming', 'endstreaming']) {
+      this.mediaSource.addEventListener(e, () => playerLog.add(e), { signal });
+    }
+    for (const e of ['emptied', 'waiting', 'stalled', 'seeked', 'ended', 'error']) {
+      v.addEventListener(
+        e,
+        () =>
+          playerLog.add(
+            e,
+            `t=${secs(this.nativeTime())} rs=${v.readyState}${v.error ? ` ${v.error.code} ${v.error.message}` : ''}`,
+          ),
+        { signal },
+      );
+    }
   }
 
   /** Best known playhead, also when the element lost it (`playhead`). */
@@ -1325,11 +1489,13 @@ export class MsePlayer {
       if (!this.frozenSeeked) {
         // What got the owner's iPad going again: a seek flushes and refills the renderers.
         this.frozenSeeked = true;
+        playerLog.add('frozen-seek', secs(t));
         this.renderMark = null;
         this.video.currentTime = this.video.currentTime;
         return;
       }
       this.frozenAsked = true;
+      playerLog.add('frozen', secs(t));
       countFakeFrozen();
       this.opts.onFrozen?.(t, this.rendered);
     });
@@ -1484,6 +1650,7 @@ export class MsePlayer {
   /** `t` is element time; the keyframe lookup and trim work in source time. */
   private async restartAt(t: number) {
     const gen = ++this.seekGen;
+    playerLog.add('restart', secs(t));
     this.restarting = gen;
     this.bytes.restart();
     // Stop the old pipelines first so their reads stop competing with the keyframe lookup.

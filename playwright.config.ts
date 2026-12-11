@@ -46,6 +46,7 @@ export default defineConfig({
         'seek-quick.spec.ts',
         'touch-hold.spec.ts',
         'background.spec.ts',
+        'seek-stress.spec.ts',
       ],
       use: { ...devices['Desktop Safari'] },
     },

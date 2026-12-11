@@ -5,12 +5,14 @@
 //                trackers, no WebRTC); its magnet has just xt=, dn= and x.pe= (no xs=, no ws=)
 //   tcp-seeder   the same for e2e/fixtures/avi-xvid-ac3.avi (video only the relay can convert)
 //   tcp-seeder   the same for the e2e/fixtures/multi-file directory (a multi-file torrent)
+//   tcp-seeder   the same for the e2e/fixtures/resume directory (movie.mkv, 40 s: seek stress)
 //   webtor-relay http://127.0.0.1:7882/<RELAY_TOKEN>, no DHT, no default trackers; it converts
 //                video when it finds ffmpeg (WEBTOR_RELAY_FFMPEG or PATH, ADR 0007)
 //   webtor-relay http://127.0.0.1:7883/<RELAY_TOKEN>, the same with -no-transcode
 //   http://127.0.0.1:9100/magnet                   the sample.mkv seeder's magnet
 //   http://127.0.0.1:9100/avi-magnet               the avi-xvid-ac3.avi seeder's magnet
 //   http://127.0.0.1:9100/multi-file-magnet        the multi-file seeder's magnet
+//   http://127.0.0.1:9100/resume-magnet            the resume seeder's magnet
 //   http://127.0.0.1:9100/relay-url                the relay URL
 //   http://127.0.0.1:9100/no-transcode-relay-url   the -no-transcode relay's URL
 //
@@ -98,6 +100,7 @@ const relay = (addr, dir, ...extra) =>
 const magnet = await seed('sample.mkv');
 const aviMagnet = await seed('avi-xvid-ac3.avi');
 const multiFileMagnet = await seed('multi-file');
+const resumeMagnet = await seed('resume');
 const relayUrl = await relay(RELAY_ADDR, 'relay');
 const noTranscodeRelayUrl = await relay(
   NO_TRANSCODE_RELAY_ADDR,
@@ -111,6 +114,7 @@ createServer((req, res) => {
     '/magnet': magnet,
     '/avi-magnet': aviMagnet,
     '/multi-file-magnet': multiFileMagnet,
+    '/resume-magnet': resumeMagnet,
     '/relay-url': relayUrl,
     '/no-transcode-relay-url': noTranscodeRelayUrl,
   }[req.url ?? ''];

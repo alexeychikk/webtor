@@ -63,7 +63,7 @@
   import type { PlayerController, Phase } from './controller.svelte';
   import PlayerControls from './PlayerControls.svelte';
   import { repeats, seekTarget, shortcutFor, volumeTarget, type ShortcutAction } from './shortcuts';
-  import { seekVideo } from './seek';
+  import { seekVideo, type SeekSource } from './seek';
   import StatsPanel from './StatsPanel.svelte';
   import SubtitleMenu from '../subtitles/SubtitleMenu.svelte';
   import FileList from '../torrent/FileList.svelte';
@@ -380,8 +380,8 @@
   }
 
   /** A relative skip (←/→, the centre ±5 s buttons): seeks and adds it to the overlay. */
-  function skip(by: number) {
-    seekBy(by);
+  function skip(by: number, source: SeekSource = 'centre') {
+    seekBy(by, source);
     showStreak(onSkip(streak, by, performance.now()), SKIP_STREAK_MS);
   }
 
@@ -406,7 +406,7 @@
     seekTimer = setTimeout(() => {
       const total = pendingSeek;
       pendingSeek = 0;
-      if (total) seekBy(total);
+      if (total) seekBy(total, 'double-tap');
     }, SEEK_COALESCE_MS);
   }
 
@@ -450,7 +450,7 @@
     const h = hold;
     if (!v || !h) return;
     const t = rewindStep(h.from, performance.now() - h.at, v.currentTime, v.seeking);
-    if (t !== null) seekVideo(v, t);
+    if (t !== null) seekVideo(v, t, 'hold');
   }
 
   /** The finger went up: back to the rate, and playing or paused, from before the hold. */
@@ -624,9 +624,9 @@
     flashTimer = setTimeout(() => (flash = null), FLASH_MS);
   }
 
-  function seekBy(by: number) {
+  function seekBy(by: number, source: SeekSource) {
     const v = video;
-    if (v) seekVideo(v, seekTarget(v.currentTime, by, v.duration));
+    if (v) seekVideo(v, seekTarget(v.currentTime, by, v.duration), source);
   }
 
   /** A mouse click on the picture plays/pauses; a tap only toggles the controls (pointerdown). */
@@ -716,7 +716,7 @@
         togglePlay();
         break;
       case 'seek':
-        skip(action.by);
+        skip(action.by, 'key');
         break;
       case 'volume':
         v.volume = volumeTarget(v.muted ? 0 : v.volume, action.by);
