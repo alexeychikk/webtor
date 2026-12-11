@@ -33,7 +33,8 @@ for (const name of readdirSync(ROOT)) {
       isDir ? join(ROOT, name) : readFileSync(join(ROOT, name)),
       {
         name,
-        pieceLength: 16384,
+        // The high-bitrate perf fixture gets a piece size real torrents of that size have.
+        pieceLength: name.startsWith('perf-') ? 1 << 20 : 16384,
         announceList: [[TRACKER]],
         urlList: [isDir ? `${BASE}/` : `${BASE}/${name}`],
         createdBy: 'webtor-e2e',

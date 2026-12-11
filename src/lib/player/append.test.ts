@@ -292,6 +292,27 @@ describe('appendChunk under a WebKit-like quota', () => {
     expect(state.maxAhead).toBeLessThan(30);
   }, 30_000);
 
+  it('keeps the buffer ahead near what fits through bitrate peaks (the cap grows back)', async () => {
+    // A VBR movie under a quota of ~20 s at its base rate: every high-bitrate scene (3×) hit the
+    // quota with less ahead and lowered the learned cap for good, down to MIN_AHEAD_S, so a long
+    // movie ended up playing ~3 s ahead of a slow network (the iPad stutter).
+    const { q, state, produce, runUntil } = setup(20 * BYTES_PER_S);
+    const scene = (i: number) => (Math.floor(i / 20) % 2 === 1 ? 3 * BYTES_PER_S : BYTES_PER_S);
+    function* stream() {
+      yield concat(INIT, fragment(0, 1, scene(0)));
+      for (let i = 1; i < 120; i++) yield fragment(i, i + 1, scene(i));
+    }
+    const run = produce(stream());
+    await runUntil(() => state.t >= 80);
+    expect(run.error).toBeNull();
+    expect(q.hits).toBeGreaterThan(0);
+    // In the third base-rate scene (80–100 s), before its reads reach the next peak, the buffer
+    // is back to ~14 s (17 s fit): the peak before it had cut the cap to ~3.4 s.
+    state.maxAhead = 0;
+    await runUntil(() => state.t >= 86);
+    expect(state.maxAhead).toBeGreaterThan(12);
+  }, 30_000);
+
   it('waits for playback instead of failing when nothing behind can be evicted', async () => {
     // 10 s of media fit; the time target (60 s) never would.
     const { sb, q, state, produce, runUntil } = setup(10 * BYTES_PER_S);

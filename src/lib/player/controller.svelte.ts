@@ -52,6 +52,7 @@ import { saveTorrentFile } from '../history/torrent-files';
 import { rememberAudioLanguage } from './audio-preference';
 import { browserFeatures, originsOnly, pushWarning } from './diagnostics';
 import { playerLog, secs } from './event-log';
+import { PlaybackQuality, watchLongTasks, type QualitySummary } from './playback-quality';
 import { PlaybackError, type PlaybackErrorCode } from './errors';
 import { HDR_DISPLAY_QUERY, toneMapped, type HdrFormat } from './hdr';
 import { MsePlayer, mediaSourceClass, type BufferInfo } from './mse-player';
@@ -113,6 +114,8 @@ declare global {
   var __webtorKeepRange: { start: number; end: number } | null | undefined;
   /** e2e: the held byte ranges of the playing file the seek bar's layer was drawn from. */
   var __webtorHeldBytes: readonly { start: number; end: number }[] | undefined;
+  /** e2e: the playing file's stutter counters (playback-quality.ts). */
+  var __webtorPlaybackQuality: (() => QualitySummary) | undefined;
 }
 const RELAY_STATS_MS = 2000;
 const NO_STATS: TorrentStats = { numPeers: 0, downloadSpeed: 0, uploadSpeed: 0, progress: 0 };
@@ -204,6 +207,10 @@ export class PlayerController {
   private videoEvents: AbortController | null = null;
   private startedAt = 0;
   private starvedFor = 0;
+  /** Stutter counters of the file playing (playback-quality.ts), for "Copy diagnostics". */
+  private quality = new PlaybackQuality();
+  /** It played since the last open or seek: a `waiting` now is a stall, not a load. */
+  private playedSinceSeek = false;
   private lastDownloaded = 0;
   private relayAbort: AbortController | null = null;
   private relayTimer: ReturnType<typeof setInterval> | undefined;
@@ -337,6 +344,10 @@ export class PlayerController {
     this.starvedFor = 0;
     this.lastDownloaded = verifiedBytes(torrent);
     this.warnings = [];
+    this.quality.reset();
+    torrent.on('verified', (i) => {
+      if (torrent === this.torrent) this.quality.verifiedPiece(i, torrent.pieceLength);
+    });
     const warn = (err: unknown) => {
       if (torrent === this.torrent) {
         pushWarning(this.warnings, performance.now() - this.startedAt, err);
@@ -388,6 +399,8 @@ export class PlayerController {
     const file = torrent.files[index]!;
     this.fileIndex = index;
     this.fileName = file.name;
+    if (!reopen) this.quality.reset();
+    this.playedSinceSeek = false;
     // What the user picked for this video last time, and where they were (watch-state.ts).
     const watch = watchKey(torrent.infoHash, file.path);
     // Removed from the history during this open: a reopen (stuck seek) keeps it forgotten.
@@ -881,6 +894,7 @@ export class PlayerController {
     for (const type of ['playing', 'waiting', 'pause', 'play', 'seeking', 'seeked', 'canplay']) {
       video.addEventListener(type, () => this.updatePhase(), { signal });
     }
+    this.watchQuality(video, signal);
     // Resume (watch-state.ts): the position is saved every few seconds and whenever it matters.
     this.positionSavedAt = performance.now();
     video.addEventListener(
@@ -908,6 +922,36 @@ export class PlayerController {
       { signal },
     );
     window.addEventListener('pageshow', (e) => e.persisted && this.afterBackground(), { signal });
+  }
+
+  /**
+   * Feeds `quality`: stalls after playback started (a `waiting` with what was buffered ahead then),
+   * and main-thread long tasks (`longtask` where the browser has it, else late timers).
+   */
+  private watchQuality(video: HTMLVideoElement, signal: AbortSignal) {
+    video.addEventListener('seeking', () => (this.playedSinceSeek = false), { signal });
+    video.addEventListener('playing', () => (this.playedSinceSeek = true), { signal });
+    video.addEventListener(
+      'waiting',
+      () => {
+        if (!this.playedSinceSeek || video.seeking || video.paused) return;
+        const ahead = this.player?.bufferInfo().ahead ?? 0;
+        this.quality.waiting(video.currentTime, ahead);
+        playerLog.add('stall', `t=${secs(video.currentTime)} ahead=${secs(ahead)}`);
+      },
+      { signal },
+    );
+    const stop = watchLongTasks((ms) => this.quality.longTask(ms));
+    this.quality.observingLongTasks();
+    signal.addEventListener('abort', stop);
+    globalThis.__webtorPlaybackQuality = () => this.playbackQuality();
+  }
+
+  /** Stutter counters of the file playing (also for the e2e playback-quality check). */
+  playbackQuality(): QualitySummary {
+    const q = this.video?.getVideoPlaybackQuality?.();
+    const frames = q ? { dropped: q.droppedVideoFrames, total: q.totalVideoFrames } : null;
+    return this.quality.summary(frames, this.buffer?.target ?? null);
   }
 
   /**
@@ -1075,6 +1119,7 @@ export class PlayerController {
       hdr: this.hdr,
       pieceWindow: { budgetBytes: WINDOW_BYTES, storedBytes: t ? storedBytes(t) : 0 },
       buffer: this.buffer,
+      playbackQuality: this.playbackQuality(),
       watchdog: { starvedForMs: this.starvedFor, lastVerifiedBytes: this.lastDownloaded },
       relayStats: this.relayStats,
       warnings: this.warnings.map(originsOnly),
@@ -1123,7 +1168,9 @@ export class PlayerController {
     const file = this.fileIndex === null ? undefined : t.files?.[this.fileIndex];
     const keep = file && this.player?.keepRange();
     if (file && keep) {
-      evictPieces(t, { start: file.offset + keep.start, end: file.offset + keep.end });
+      evictPieces(t, { start: file.offset + keep.start, end: file.offset + keep.end }, (i, bytes) =>
+        this.quality.evictedPiece(i, bytes),
+      );
     }
     globalThis.__webtorStoredBytes = storedBytes(t);
     globalThis.__webtorKeepRange = keep || null;
@@ -1147,6 +1194,7 @@ export class PlayerController {
     cancelUnwantedRequests(t);
     this.updateDownloaded(t);
     this.buffer = this.player?.bufferInfo() ?? null;
+    if (this.buffer && this.phase === 'playing') this.quality.sampleAhead(this.buffer.ahead);
     this.player?.guard();
     const waitingForData = this.phase === 'metadata' || this.phase === 'buffering';
     this.starvedFor = nextStarvedFor(this.starvedFor, {

@@ -153,9 +153,14 @@ interface TorrentInternals {
 /**
  * Drops the stored pieces outside `keep` (torrent bytes, exclusive end; ADR 0012) and marks them
  * missing, so they are no longer "have", never served, and a read there downloads them again.
- * Pieces under a selection (a stream reading or waiting for them) stay. Returns how many went.
+ * Pieces under a selection (a stream reading or waiting for them) stay. Returns how many went;
+ * `onEvicted` hears each one.
  */
-export function evictPieces(torrent: Torrent, keep: { start: number; end: number } | null): number {
+export function evictPieces(
+  torrent: Torrent,
+  keep: { start: number; end: number } | null,
+  onEvicted?: (index: number, bytes: number) => void,
+): number {
   const store = storeOf(torrent);
   const bitfield = torrent.bitfield;
   const internals = torrent as unknown as TorrentInternals;
@@ -167,7 +172,9 @@ export function evictPieces(torrent: Torrent, keep: { start: number; end: number
     pinned: [...(internals._selections ?? [])].map(({ from, to }) => ({ from, to })),
   });
   for (const i of evict) {
-    evicted.set(torrent, (evicted.get(torrent) ?? 0) + store.delete(i));
+    const bytes = store.delete(i);
+    evicted.set(torrent, (evicted.get(torrent) ?? 0) + bytes);
+    onEvicted?.(i, bytes);
     internals._markUnverified(i);
     if (internals._critical) internals._critical[i] = false;
   }

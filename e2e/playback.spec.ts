@@ -187,6 +187,30 @@ test('a small SourceBuffer quota (Safari/iPad) is back-pressure: plays, seeks, s
   expect(Number(await buffer.getAttribute('data-target'))).toBeLessThan(60);
 });
 
+test('under a quota, the buffer ahead grows back after a high-bitrate scene', async ({ page }) => {
+  test.setTimeout(90_000);
+  // vbr.mp4: 0–15 s noise (~85 KB/s), 15–30 s near-static. 400 KB per SourceBuffer holds ~4 s of
+  // the noise, so its quota hits cap the buffer ahead at ~3 s. The calm half fits whole: the cap
+  // has to grow back there, else the rest of a long movie plays 3 s ahead of the network.
+  await page.addInitScript(() => localStorage.setItem('webtor:sb-quota-bytes', '400000'));
+  const magnet = await fixtureMagnet('vbr.mp4');
+  await page.goto(`./#magnet=${encodeURIComponent(magnet)}`);
+  const video = page.getByTestId('video');
+  await expect.poll(() => currentTime(page), { timeout: 30_000 }).toBeGreaterThan(12);
+  expect(Number(await video.getAttribute('data-quota-hits'))).toBeGreaterThan(0);
+  const ahead = () =>
+    page.evaluate(() => {
+      const v = document.querySelector('video')!;
+      const t = v.currentTime;
+      for (let i = 0; i < v.buffered.length; i++) {
+        if (v.buffered.start(i) <= t + 0.1 && t < v.buffered.end(i)) return v.buffered.end(i) - t;
+      }
+      return 0;
+    });
+  await expect.poll(ahead, { timeout: 15_000 }).toBeGreaterThan(8);
+  await expect(page.getByTestId('error')).toHaveCount(0);
+});
+
 test('a SourceBuffer quota of about one fragment plays through and seeks back', async ({
   page,
 }) => {
