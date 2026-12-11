@@ -427,6 +427,46 @@ test.describe('seek stress', () => {
     await lands(page, target, 'after the element lost its position', 8);
   });
 
+  test('a restart refused after a seek reopened the ended stream reopens at the target', async ({
+    page,
+  }) => {
+    // WebKit's GStreamer backend can drop its end when a seek reopens the ended MediaSource; the
+    // seek's restart then fails with InvalidStateError (ADR 0003 "Seek guard"). Simulated: the next
+    // `abort()` on the MediaSource playing when `__refuseAbortOn` was set throws it.
+    await page.addInitScript(() => {
+      const abort = SourceBuffer.prototype.abort;
+      const w = window as unknown as { __refuseAbortOn: string | null };
+      w.__refuseAbortOn = null;
+      SourceBuffer.prototype.abort = function (this: SourceBuffer) {
+        const src = document.querySelector('video')?.src;
+        if (w.__refuseAbortOn !== null && w.__refuseAbortOn === src) {
+          w.__refuseAbortOn = null;
+          throw new DOMException('The object is in an invalid state.', 'InvalidStateError');
+        }
+        abort.call(this);
+      };
+    });
+    await open(page, await resumeMagnet(), 'movie.mkv', { ipad: true });
+    await step(page, 'script', 36, 'near the end');
+    await expect
+      .poll(() => video(page).evaluate((v: HTMLVideoElement) => v.ended), { timeout: 30_000 })
+      .toBe(true);
+    const before = (await state(page)).src;
+    await page.evaluate((src) => {
+      (window as unknown as { __refuseAbortOn: string }).__refuseAbortOn = src;
+    }, before);
+    await setFloor(page, 0);
+    const target = await keys(page, 3, false);
+    await setFloor(page, target);
+    await expect.poll(async () => (await state(page)).src, { timeout: 15_000 }).not.toBe(before);
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __refuseAbortOn: string | null }).__refuseAbortOn,
+      ),
+    ).toBe(null);
+    await lands(page, target, 'after the refused restart');
+  });
+
   test('a MediaSource closed under the player while visible reopens at the target', async ({
     page,
   }) => {

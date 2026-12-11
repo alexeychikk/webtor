@@ -102,7 +102,28 @@ export interface GuardState {
 
 export const GUARD_IDLE: GuardState = { lostSince: null, heldSince: null };
 
-export type GuardTrigger = 'media-closed' | 'position-lost' | 'waiting-with-data';
+export type GuardTrigger =
+  'media-closed' | 'position-lost' | 'waiting-with-data' | 'end-reopen-failed';
+
+/** A pipeline failure this long (ms) after a seek reopened the ended stream is that reopen's. */
+export const END_REOPEN_FAIL_MS = 5000;
+
+/**
+ * A pipeline failed with `error` at `now` (ms) after a seek reopened the ended MediaSource at
+ * `reopenedAt` (`MsePlayer.reopen`; null = none yet): reopen the file at the target instead of
+ * failing. WebKit's GStreamer backend can drop its cached end at that reopen (the element reads 0),
+ * and the seek's restart then fails with InvalidStateError. The 0 alone is no signal: it reads 0 for
+ * a moment after most reopens, and the seek still works.
+ */
+export function endReopenFailed(error: unknown, reopenedAt: number | null, now: number): boolean {
+  const name = (error as { name?: unknown } | null)?.name;
+  return (
+    name === 'InvalidStateError' &&
+    reopenedAt !== null &&
+    now >= reopenedAt &&
+    now - reopenedAt <= END_REOPEN_FAIL_MS
+  );
+}
 
 /**
  * What the guard does after `s`: nothing yet, or reopen the file at the target. A closed

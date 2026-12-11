@@ -54,6 +54,7 @@ import { stereoDownmixer } from './downmix';
 import { playerLog, secs } from './event-log';
 import {
   atMediaEnd,
+  endReopenFailed,
   GUARD_IDLE,
   guardStep,
   holdsAt,
@@ -954,6 +955,8 @@ export class MsePlayer {
   private heldSeekTimer: ReturnType<typeof setTimeout> | undefined;
   /** Where the element ended, until the next seek or play (`endLost`). */
   private endedAt: number | null = null;
+  /** When `reopen` last reopened the ended MediaSource for a seek (`endReopenFailed`). */
+  private endReopenedAt: number | null = null;
   /** A seek or play on an element that lost its end, sent to `onLostEnd` in a microtask. */
   private lostEndRequest: { t: number; play: boolean } | null = null;
 
@@ -1175,7 +1178,8 @@ export class MsePlayer {
    * reopens the file. The element closes the MediaSource as it fails (WebKit sets `error` first),
    * so a pipeline reading a removed SourceBuffer gets here before the element's `error` event; a
    * closed MediaSource without an element error yet leaves `err` to that event, for at most
-   * `ELEMENT_ERROR_WAIT_MS`.
+   * `ELEMENT_ERROR_WAIT_MS`. An InvalidStateError soon after a seek reopened the ended stream
+   * (`endReopenFailed`: WebKit dropped its end there) asks `onStuck` to reopen the file instead.
    */
   private fail(err: unknown) {
     if (this.destroyed || this.recoverDecodeError() || this.awaitingElementError) return;
@@ -1186,6 +1190,10 @@ export class MsePlayer {
         if (!this.askStuck('media-closed')) this.report(err);
       }, ELEMENT_ERROR_WAIT_MS);
       return;
+    }
+    if (endReopenFailed(err, this.endReopenedAt, performance.now()) && !this.video.error) {
+      playerLog.add('end-reopen-failed', String(err));
+      if (this.askStuck('end-reopen-failed')) return;
     }
     this.report(err);
   }
@@ -2236,6 +2244,7 @@ export class MsePlayer {
       return;
     }
     this.ending = false;
+    this.endReopenedAt = performance.now();
     sb.addEventListener(
       'updateend',
       () => {
