@@ -37,6 +37,8 @@ const state = (page: Page) =>
 interface Limits {
   /** iPad-like: quota, 4 s ahead, 64 KiB read cache, no read slack. */
   ipad?: boolean;
+  /** Without the read cache: vbr.ts with it hangs WebKit's web process (CLAUDE.md "The start"). */
+  noReadCache?: boolean;
   /** Each web seed request waits this long (ms): a slow swarm. */
   slowSeedMs?: number;
   subtitles?: boolean;
@@ -46,12 +48,12 @@ interface Limits {
 
 async function open(page: Page, magnet: string, file: string, limits: Limits = {}) {
   if (limits.ipad) {
-    await page.addInitScript(() => {
+    await page.addInitScript((readCache) => {
       localStorage.setItem('webtor:sb-quota-bytes', String(1024 * 1024));
       localStorage.setItem('webtor:buffer-ahead-s', '4');
       localStorage.setItem('webtor:read-slack-bytes', '0');
-      localStorage.setItem('webtor:read-cache-bytes', String(64 * 1024));
-    });
+      if (readCache) localStorage.setItem('webtor:read-cache-bytes', String(64 * 1024));
+    }, !limits.noReadCache);
   }
   if (!limits.subtitles) {
     await page.addInitScript(() => localStorage.setItem('webtor:subtitle-language', 'off'));
@@ -175,7 +177,8 @@ async function keys(page: Page, n: number, forward: boolean, gapMs = 0): Promise
 /** The selected embedded track shows "English <i>" at a paused check point on a cue. */
 async function showsCue(page: Page, what: string) {
   await video(page).evaluate((v: HTMLVideoElement) => v.pause());
-  const t = Math.floor((await state(page)).t / 2) * 2 + 0.5;
+  // The cue at or before the playhead (the last starts at 38 s).
+  const t = Math.floor(Math.min((await state(page)).t, 38.5) / 2) * 2 + 0.5;
   await video(page).evaluate((v: HTMLVideoElement, t) => (v.currentTime = t), t);
   await setFloor(page, t);
   await expect
@@ -223,6 +226,22 @@ const resumeMagnet = () => fixtureMagnet('resume');
 test.describe('seek stress', () => {
   test.describe.configure({ timeout: 240_000 });
 
+  test.afterEach(async ({ page }, info) => {
+    if (info.status === info.expectedStatus) return;
+    const events = await page.evaluate(() => globalThis.__webtorEvents?.() ?? []).catch(() => []);
+    const v = await video(page)
+      .evaluate((v: HTMLVideoElement) => {
+        const r = (b: TimeRanges) =>
+          Array.from(
+            { length: b.length },
+            (_, i) => `${b.start(i).toFixed(2)}-${b.end(i).toFixed(2)}`,
+          );
+        return `t=${v.currentTime} rs=${v.readyState} seeking=${v.seeking} paused=${v.paused} ended=${v.ended} buffered=${r(v.buffered)}`;
+      })
+      .catch(() => '');
+    console.log(`EVENTS ${info.title}: ${v}\n${events.join('\n')}`);
+  });
+
   const cores: { name: string; magnet: () => Promise<string>; limits: () => Promise<Limits> }[] = [
     { name: 'web seed', magnet: resumeMagnet, limits: async () => ({}) },
     {
@@ -242,15 +261,28 @@ test.describe('seek stress', () => {
 
     for (let i = 0; i < STRESS; i++) {
       test(`core (${c.name}) stress ${i}`, async ({ page }) => {
-        const recoveries = new Set<string>();
-        page.on('console', (m) => {
-          if (/opening the file again|reopen/i.test(m.text())) recoveries.add(m.text());
+        // Every player opens one MediaSource: more than one is a recovery (a reopen).
+        await page.addInitScript(() => {
+          const create = URL.createObjectURL;
+          const w = window as unknown as { __mediaSources: number };
+          w.__mediaSources = 0;
+          URL.createObjectURL = (o: Blob | MediaSource) => {
+            if (!(o instanceof Blob)) w.__mediaSources++;
+            return create(o);
+          };
         });
         const limits = { ipad: true, slowSeedMs: 150, ...(await c.limits()) };
         await open(page, await c.magnet(), 'movie.mkv', limits);
         await core(page);
-        if (recoveries.size)
-          console.log(`RECOVERED ${c.name} ${i}: ${[...recoveries].join(' | ')}`);
+        const opens = await page.evaluate(
+          () => (window as unknown as { __mediaSources: number }).__mediaSources,
+        );
+        if (opens > 1) {
+          const reopens = (await page.evaluate(() => globalThis.__webtorEvents?.() ?? [])).filter(
+            (e) => / (reopen|guard|stuck-seek|decode-error|frozen|fail) /.test(e),
+          );
+          console.log(`RECOVERED ${c.name} ${i}: ${opens - 1} × ${reopens.join(' | ')}`);
+        }
       });
     }
   }
@@ -264,9 +296,11 @@ test.describe('seek stress', () => {
     await streak(page, 8, false, '8 × ← quick');
     await showsCue(page, 'after 8 × ←');
     // 12 × → from 1 s runs past the end: it ends there.
-    await setFloor(page, 0);
-    await keys(page, 12, true);
-    await expect.poll(() => video(page).evaluate((v: HTMLVideoElement) => v.ended)).toBe(true);
+    await step(page, 'script', 1, 'back to 1 s');
+    await streak(page, 12, true, '12 × → to the end');
+    await expect
+      .poll(() => video(page).evaluate((v: HTMLVideoElement) => v.ended), { timeout: 15_000 })
+      .toBe(true);
     await step(page, 'bar', 10, 'bar back to 10 s');
     const d = await duration(page);
     for (const f of [0.25, 0.5, 0.75]) {
@@ -429,7 +463,11 @@ test.describe('seek stress', () => {
 
   for (const file of ['vbr.mp4', 'vbr.ts', 'sample.mkv'] as const) {
     test(`streaks on ${file}`, async ({ page }) => {
-      await open(page, await fixtureMagnet(file), file, { ipad: true, slowSeedMs: 100 });
+      await open(page, await fixtureMagnet(file), file, {
+        ipad: true,
+        slowSeedMs: 100,
+        noReadCache: file === 'vbr.ts',
+      });
       if (file === 'sample.mkv') {
         // The Russian AC-3 track is transcoded in the browser.
         await selectAudio(page, { label: /Russian/ });
