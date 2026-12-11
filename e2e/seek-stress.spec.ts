@@ -120,7 +120,8 @@ async function landsOn(page: Page, target: number, what: string, runOn: number) 
     .toBeGreaterThan(target - 1);
   const s = await state(page);
   expect(s.t, `${what}: not past ${target.toFixed(1)}`).toBeLessThan(target + runOn);
-  if (!s.paused && target < (await duration(page)) - 1.5) {
+  // Close to the end it may end first: no frames to wait for.
+  if (!s.paused && target < (await duration(page)) - 3) {
     await expect
       .poll(async () => (await state(page)).t, {
         message: `${what}: plays on`,

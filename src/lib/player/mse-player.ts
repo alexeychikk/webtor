@@ -986,8 +986,10 @@ export class MsePlayer {
       enumerable: true,
       get: () => {
         if (lost()) return this.endedAt!;
-        // A held seek (`holdSeek`) is where the element goes: the next key of a streak adds to it.
+        // A held seek (`holdSeek`) or one written and not done is where the element goes: the next
+        // key of a streak adds to it. WebKit reads the running seek's target while a newer one waits.
         if (this.heldSeek) return this.heldSeek.t;
+        if (this.pendingSeek !== null) return this.pendingSeek;
         // Emptied under the player or lost its position (`guard` reopens it): the target, not 0.
         if (this.aim.lost || this.detached()) return this.target;
         return get.call(video) as number;
@@ -998,6 +1000,8 @@ export class MsePlayer {
         if (Number.isFinite(t)) this.aim = seekedTarget(this.aim, seekTarget(t, video.duration));
         if (this.holdSeek(t)) return;
         this.reopen();
+        // Reopening an ended stream can drop the element's end at once (WebKit): `onLostEnd`.
+        if (lost()) return this.recoverLostEnd(t, false);
         this.seekTo(t);
       },
     };
@@ -1103,7 +1107,18 @@ export class MsePlayer {
     this.video.addEventListener('seeking', () => (this.pendingSeek ??= this.video.currentTime), {
       signal,
     });
-    this.video.addEventListener('seeked', () => (this.pendingSeek = null), { signal });
+    // Only once no newer seek runs: WebKit fires `seeked` for one a newer write already replaced.
+    this.video.addEventListener(
+      'seeked',
+      () => {
+        const native = this.nativeTime();
+        const pending = this.pendingSeek;
+        if (pending === null || !this.video.seeking || Math.abs(native - pending) < 0.5) {
+          this.pendingSeek = null;
+        }
+      },
+      { signal },
+    );
     for (const ev of ['seeked', 'emptied']) {
       this.video.addEventListener(ev, () => (this.seekQueued = false), { signal });
     }
@@ -1111,6 +1126,7 @@ export class MsePlayer {
       'timeupdate',
       () => {
         if (this.video.error) return this.checkFrozen();
+        if (!this.video.seeking && !this.seekQueued) this.pendingSeek = null;
         const time = this.nativeTime();
         this.followPlayhead(time);
         this.checkFrozen();
