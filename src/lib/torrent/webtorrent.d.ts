@@ -71,6 +71,7 @@ declare module 'webtorrent/dist/webtorrent.min.js' {
     on(event: 'noPeers', cb: (source: string) => void): this;
     on(event: 'wire', cb: (wire: unknown, addr?: string) => void): this;
     on(event: 'download' | 'upload', cb: (bytes: number) => void): this;
+    on(event: 'verified', cb: (index: number) => void): this;
   }
 
   export interface AddOptions {

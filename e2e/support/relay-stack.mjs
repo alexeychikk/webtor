@@ -13,14 +13,27 @@
 //   http://127.0.0.1:9100/avi-magnet               the avi-xvid-ac3.avi seeder's magnet
 //   http://127.0.0.1:9100/multi-file-magnet        the multi-file seeder's magnet
 //   http://127.0.0.1:9100/resume-magnet            the resume seeder's magnet
+//   http://127.0.0.1:9100/perf-magnet              the perf-1080p.mkv seeder's magnet (404 until
+//                                                  scripts/make-perf-fixture.sh made the file)
+//   http://127.0.0.1:9100/perf-relay-url           the relay URL through a proxy that adds a page↔relay
+//                                                  round trip of PERF_RTT_MS (default 80 ms)
 //   http://127.0.0.1:9100/relay-url                the relay URL
 //   http://127.0.0.1:9100/no-transcode-relay-url   the -no-transcode relay's URL
 //
 // Both Go commands are built once (`go build`, cached by Go) and run as direct children, so killing
 // this process tree stops them.
 import { spawn, execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  statSync,
+} from 'node:fs';
 import { createServer } from 'node:http';
+import { connect, createServer as createTcpServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -67,7 +80,7 @@ function start(name, args, pattern) {
 // Seed from a copy: anacrolix keeps its piece-completion db next to the data, and every file in
 // e2e/fixtures is served by the fixture server.
 // A directory is copied file by file (its symlinks resolved) and seeded as a multi-file torrent.
-const seed = (name) => {
+const seed = (name, ...args) => {
   const from = join(FIXTURES, name);
   const to = join(work, 'seed', name, name);
   if (statSync(from).isDirectory()) {
@@ -77,7 +90,7 @@ const seed = (name) => {
     mkdirSync(join(work, 'seed', name), { recursive: true });
     copyFileSync(from, to);
   }
-  return start('tcp-seeder', [to], /^(magnet:\?\S+)/);
+  return start('tcp-seeder', [...args, to], /^(magnet:\?\S+)/);
 };
 const relay = (addr, dir, ...extra) =>
   start(
@@ -101,12 +114,34 @@ const magnet = await seed('sample.mkv');
 const aviMagnet = await seed('avi-xvid-ac3.avi');
 const multiFileMagnet = await seed('multi-file');
 const resumeMagnet = await seed('resume');
+const perfMagnet = existsSync(join(FIXTURES, 'perf-1080p.mkv'))
+  ? await seed('perf-1080p.mkv', '-piece-length', String(1 << 20))
+  : null;
 const relayUrl = await relay(RELAY_ADDR, 'relay');
 const noTranscodeRelayUrl = await relay(
   NO_TRANSCODE_RELAY_ADDR,
   'relay-no-transcode',
   '-no-transcode',
 );
+
+/** A TCP proxy to `port` that delays every chunk by `rtt / 2` each way (timers keep the order). */
+const delayProxy = (port, rtt) =>
+  new Promise((ok) => {
+    const server = createTcpServer((down) => {
+      const up = connect(port, HOST);
+      const pipe = (from, to) => {
+        from.on('data', (b) => setTimeout(() => to.write(b), rtt / 2));
+        from.on('end', () => setTimeout(() => to.end(), rtt / 2));
+        from.on('error', () => to.destroy());
+      };
+      pipe(down, up);
+      pipe(up, down);
+    });
+    server.listen(0, HOST, () => ok(server.address().port));
+  });
+const relayPort = Number(RELAY_ADDR.split(':')[1]);
+const perfProxyPort = await delayProxy(relayPort, Number(process.env.PERF_RTT_MS ?? 80));
+const perfRelayUrl = relayUrl.replace(`:${relayPort}/`, `:${perfProxyPort}/`);
 
 createServer((req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -115,7 +150,9 @@ createServer((req, res) => {
     '/avi-magnet': aviMagnet,
     '/multi-file-magnet': multiFileMagnet,
     '/resume-magnet': resumeMagnet,
+    '/perf-magnet': perfMagnet,
     '/relay-url': relayUrl,
+    '/perf-relay-url': perfRelayUrl,
     '/no-transcode-relay-url': noTranscodeRelayUrl,
   }[req.url ?? ''];
   res.writeHead(body ? 200 : 404, { 'Content-Type': 'text/plain' });

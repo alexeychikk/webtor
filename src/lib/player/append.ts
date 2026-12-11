@@ -6,7 +6,8 @@
  * `QuotaExceededError` is back-pressure, never a failure: Safari/iPadOS (`ManagedMediaSource`) give a
  * SourceBuffer far fewer bytes than the time target needs with a high-bitrate file. On a quota hit
  * the pipeline drops what it can (behind the playhead, stale media ahead of it), lowers its ahead
- * target to what fitted, and waits for playback to free room.
+ * target to what fitted, and waits for playback to free room. Pieces that fit at that cap raise it
+ * again step by step (`grownCap`), so one bitrate peak doesn't shrink the buffer for good.
  *
  * WebKit refuses an append whenever buffered + the append's bytes reach its limit, and until a
  * SourceBuffer has parsed an init segment that limit is the audio share (5 %, ~5.5 MB on iOS).
@@ -30,6 +31,13 @@ import { PlaybackError } from './errors';
 export const MIN_AHEAD_S = 3;
 /** A quota hit at `a` s ahead caps the pipeline's ahead target at `a * QUOTA_CAP_FACTOR`. */
 export const QUOTA_CAP_FACTOR = 0.8;
+/**
+ * A piece that fits with the buffer at the learned cap raises the cap by this share of the seconds
+ * it added: a hit in a high-bitrate scene lowers it, the calmer scenes after it win the room back
+ * at half the playback speed (else a long VBR movie ratchets the cap down to `MIN_AHEAD_S`: the
+ * iPad stutter).
+ */
+export const QUOTA_CAP_GROWTH = 0.5;
 /** Largest single `appendBuffer` (bytes). Well under any browser's limit, also WebKit's pre-init 5 %. */
 export const MAX_APPEND_BYTES = 1 << 20;
 /** The piece size never halves below this. */
@@ -181,6 +189,15 @@ export async function startAt(
   return ok;
 }
 
+/**
+ * The learned cap after a piece took the buffer ahead from `before` to `after` s: up by
+ * `QUOTA_CAP_GROWTH` of that when it reached the cap.
+ */
+export function grownCap(cap: number, before: number, after: number): number {
+  if (!Number.isFinite(cap) || after < cap - 1 || after <= before) return cap;
+  return cap + QUOTA_CAP_GROWTH * (after - before);
+}
+
 /** True when the pipeline may append now (back-pressure, quota cap, MMS streaming). */
 export function mayAppend(ahead: number, target: number, cap: number, streaming: boolean): boolean {
   if (ahead < Math.min(MIN_AHEAD_S, target)) return true;
@@ -282,20 +299,26 @@ async function appendPiece(
       host.check();
     }
     try {
+      const aheadBefore = aheadOf(sb.buffered, host.currentTime());
       await whenIdle(sb, () => sb.appendBuffer(piece));
-      if (q.chunk < MAX_APPEND_BYTES && aheadOf(sb.buffered, host.currentTime()) >= MIN_AHEAD_S) {
+      const aheadNow = aheadOf(sb.buffered, host.currentTime());
+      if (q.chunk < MAX_APPEND_BYTES && aheadNow >= MIN_AHEAD_S) {
         q.chunk = Math.min(MAX_APPEND_BYTES, q.chunk * 2);
       }
+      q.cap = grownCap(q.cap, aheadBefore, aheadNow);
       return true;
     } catch (err) {
       if (!isQuotaExceeded(err)) throw err;
     }
+    // The first hit came with up to 30 s held behind the playhead (`evictionRange`), which the
+    // tight eviction of the retry frees: what fitted ahead then says little about the room ahead.
+    const behindHeld = attempt === 0 && q.hits === 0;
     q.hits++;
     host.check();
     const now = host.currentTime();
     const ahead = aheadOf(sb.buffered, now);
     // Stay below what fitted from now on, so the next chunks wait in `appendChunk` instead.
-    q.cap = Math.min(q.cap, Math.max(MIN_AHEAD_S, ahead * QUOTA_CAP_FACTOR));
+    if (!behindHeld) q.cap = Math.min(q.cap, Math.max(MIN_AHEAD_S, ahead * QUOTA_CAP_FACTOR));
     // The first retry evicts tightly (behind the playhead, stale ranges ahead).
     if (attempt === 0) continue;
     const stale = host.staleAhead();

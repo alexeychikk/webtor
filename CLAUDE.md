@@ -43,13 +43,14 @@ pnpm test           # vitest unit tests (src/**/*.test.ts)
 pnpm test:e2e       # playwright: builds, serves on :4173, starts e2e fixture server (:9000, :8000)
                     #   and the relay stack (:9100, relay :7882; needs Go, first build is slow).
                     #   Projects: chromium runs every spec; firefox runs smoke.spec.ts, webkit smoke + seek-end + seek-tail + start-stress
-                    #   + piece-window + seek-downloaded + seek-quick + touch-hold + background + seek-stress
+                    #   + piece-window + seek-downloaded + seek-quick + touch-hold + background + seek-stress + perf
                     #   (`--project=chromium` to skip them; `playwright install firefox webkit` once)
 pnpm format         # prettier (CI runs format:check)
 pnpm build          # → dist/
 pnpm run deploy:pages      # build main and publish dist/ to gh-pages (scripts/deploy-pages.sh)
 scripts/release-relay.sh <version> [all|binaries|image|build]   # relay release, see below
 scripts/make-fixtures.sh   # regenerate e2e/fixtures/sample.mkv (needs ffmpeg)
+scripts/make-perf-fixture.sh   # e2e/fixtures/perf-1080p.mkv (gitignored, ~80 MB; e2e/perf.spec.ts skips without it)
 node scripts/make-dv-fixtures.mjs   # dolby-vision-p5/p8.mkv from short-audio/sample.mkv (make-fixtures.sh runs it)
 node scripts/make-icons.mjs   # public/favicon-32.png + apple-touch-icon.png from public/favicon.svg (Playwright)
 scripts/deploy-relay-oci.sh [--destroy] [--dry-run | --print-cloud-init]   # relay on Oracle Cloud, see below
@@ -505,6 +506,16 @@ k − startTime`, seeks look up the keyframe at `t + startTime`. Small holes in 
     (`silencePlans`: the same codec and layout, else `changeType` to the transcode target).
     Without either, the pipeline just ends (`trackEndedBefore`): MSE stretches its last range
     once the stream ends, which Chromium plays.
+- **Playback quality (ADR 0003 "Playback quality").** `PlaybackQuality` (playback-quality.ts, fed
+  by the controller, reset per file, kept across reopens): dropped/total frames, `waiting` after
+  playback started with its buffered-ahead (< `UNDERRUN_AHEAD_S` 0.5 s = underrun), seconds ahead,
+  long tasks, evicted/re-downloaded bytes; in `diagnostics().playbackQuality` and
+  `window.__webtorPlaybackQuality()`. `e2e/perf.spec.ts` (chromium + webkit) plays `perf-1080p.mkv`
+  over the fixture server (1 MiB pieces for `perf-*`) and over the relay stack's `perf-magnet` via
+  `perf-relay-url` (a delay proxy, `PERF_RTT_MS`, default 80), and with its ASS track drawn styled:
+  0 underruns, ahead ≥ half the target, no reopens, < 5 % dropped on Chromium (< 10 % with ASS). Knobs: `PERF_AHEAD_S` (8), `PERF_QUOTA_MB`, `PERF_SECONDS`,
+  `PERF_REPORT=1` (prints the numbers). The relay stack seeds the file only if it existed at start.
+  The quota cap (`QuotaState.cap`) falls on hits and grows back as pieces fit at it (`grownCap`).
 - **The start (WebKit/GStreamer, `e2e/start-stress.spec.ts`).** WebKit places a B-frame H.264
   video's fMP4 (Mediabunny writes trun v1 with negative composition offsets) ~2 frames (0.084 s)
   after its `timestampOffset`; Chromium places it at 0. The audio starts at 0, so the start needs a

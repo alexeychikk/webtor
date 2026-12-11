@@ -33,8 +33,9 @@ TorrentFile ──ByteSource──▶ Mediabunny Input (CustomSource, ALL_FORMAT
   (MSE removes up to the next random-access point, which must not be past the playhead; relay video
   has one every 2 s), and any range that starts past the media at the playhead (left by a seek or a
   UA eviction: the pipeline appends it again anyway); (2) caps its own ahead target at 80 % of what
-  was buffered ahead when it hit (never below 3 s) and from then on evicts tightly before every
-  append; (3) waits for playback (`timeupdate`, `seeking`, `startstreaming`, `bufferedchange`, or
+  was buffered ahead when it hit (never below 3 s; not at the first hit, which came with up to 30 s
+  still held behind) and from then on evicts tightly before every append; each piece that fits with
+  the buffer at that cap raises it by half the seconds it added (`grownCap`, 2026-12-11); (3) waits for playback (`timeupdate`, `seeking`, `startstreaming`, `bufferedchange`, or
   1 s) and retries, holding the chunk. Paused, it simply holds. "Ahead" counts media that starts in a
   small hole after the playhead (`aheadOf`: first frame at 0.6 s, audio after video). Audio switch:
   the old track ahead of the new pipeline is dropped first (it gets overwritten anyway). A pipeline
@@ -63,6 +64,25 @@ TorrentFile ──ByteSource──▶ Mediabunny Input (CustomSource, ALL_FORMAT
   the one being played. It fails (`playback-failed`) only after 5 hits and 20 s without room, with
   the numbers in the message (SourceBuffer, refused bytes, buffered ranges, playhead, hits). e2e forces a quota with `localStorage['webtor:sb-quota-bytes']`, with WebKit's
   5 % before the init segment; real Safari/iPad behaviour is checked by hand.
+- **Playback quality (2026-12-11): the cap grows back; stutter is counted.** "Constant
+  stuttering" on an iPad (gigabit, 300 seeds via the relay). Measured first (`e2e/perf.spec.ts`,
+  `scripts/make-perf-fixture.sh`: 30 s 1080p ~20 Mbit/s H.264 + AC-3 5.1 + ASS, buffer target cut
+  to 8 s for steady-state refills, the relay behind an 80 ms proxy): Chromium and WebKit kept the
+  target with 0 underruns, ≤ 2.5 % dropped frames, no reopens and a main thread ~94 % idle after
+  the start-up burst (long tasks up to ~0.4 s there only); evictions re-downloaded ≤ 2 MiB. The
+  styled ASS overlay (JASSUB, fading cues every 2 s) costs ~1 dropped frame a second on Chromium
+  with the sandbox's software GL (~5.5 % in all), and no stalls. So the
+  download, relay and CPU keep up. The cause was the quota cap: it only ever went down, and every
+  hit in a high-bitrate scene lowered it, so a long VBR movie under Safari's ~105 MB per
+  SourceBuffer ended up ~3 s ahead (`MIN_AHEAD_S`), where any network or relay hiccup stalls
+  (unit model: 4 s ahead in a calm scene, now ~14 s; `vbr.mp4` under a 400 KB quota: 2.9 s, now
+  over 8 s). The cap now grows back (above). For reports from real devices, `PlaybackQuality`
+  (`playback-quality.ts`) counts per file: dropped/total frames, `waiting` after playback started
+  with the seconds buffered ahead then (under 0.5 s = an underrun, starvation; more = decode/CPU),
+  seconds ahead (now, lowest, mean) against the target, long tasks (`longtask`, else a 100 ms
+  timer's lateness: Safari) and evicted/re-downloaded bytes. "Copy diagnostics" carries it as
+  `app.playbackQuality`, next to `buffer` (target after the cap, quota hits); stalls go to the
+  event log (`stall t= ahead=`).
 - **Timestamps:** `Conversion` with `trim.start = K` rebases output to 0, so set
   `sourceBuffer.timestampOffset = K` before the first append (verified in a spike).
 - **Seeking:** if the target is buffered in both SourceBuffers, do nothing. Otherwise debounce (150 ms),

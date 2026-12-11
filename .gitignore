@@ -12,3 +12,4 @@ test-results
 !/relay/internal/webapp/dist/
 /relay/internal/webapp/dist/*
 !/relay/internal/webapp/dist/index.html
+/e2e/fixtures/perf-*
