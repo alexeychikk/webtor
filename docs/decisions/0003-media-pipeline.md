@@ -137,7 +137,10 @@ TorrentFile ──ByteSource──▶ Mediabunny Input (CustomSource, ALL_FORMAT
   seconds: a lock in the engine, not a script loop (a loop would spin), so no player code runs to
   recover. The test re-runs its steps once on a page of a new context when the page stopped
   answering (`onLivePage`); any other failure still fails it. Not seen on Chromium; Safari plays
-  through AVFoundation, not this path.
+  through AVFoundation, not this path. Same hang (2026-12-12) in `e2e/piece-window.spec.ts`
+  "vbr.mp4: far seeks complete" (~1 run in 20 with the CPU busy): the poll's last answer read the
+  seek target (13 s), then no `evaluate` returned and the screencast stopped ~1 s after the seek.
+  Those tests run through `onLivePage` too (`e2e/support/live-page.ts`).
 - **Background (2026-12-06): check the player when the page comes back.** iPadOS suspends a hidden
   tab; the owner came back to a player that neither played nor said why. Nothing was logged, so
   the cases are reasoned from WebKit: the MediaSource closed or detached, the element failed, or a

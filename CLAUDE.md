@@ -549,8 +549,9 @@ k − startTime`, seeks look up the keyframe at `t + startTime`. Small holes in 
     vbr.ts with 4 s ahead and the 64 KiB read cache hits this in ~1 open in 4 (main too), so
     `piece-window.spec.ts` plays it on WebKit without that cache.
   - Its web process can also hang for good (main thread asleep on a lock, ADR 0003 "Web process
-    hangs"): no script answers, so nothing recovers. `onLivePage` (`e2e/seek-downloaded.spec.ts`)
-    re-runs a test's steps once on a new page when the page stopped answering.
+    hangs"): no script answers, so nothing recovers. `onLivePage` (`e2e/support/live-page.ts`;
+    `seek-downloaded`, `piece-window`'s far seeks) re-runs a test's steps once on a new page when
+    the page stopped answering. A poll that "stays" at a seek target is often this: check the trace.
 - **A decode error reopens the file** (ADR 0003 "Decode errors"): WebKit's GStreamer backend makes
   one packet `avdec_h264` rejects fatal ("Failed to send data for decoding", seen after quick seek
   streaks). `MsePlayer` `onDecodeError` → `reopenFile` at the playhead, counted by
