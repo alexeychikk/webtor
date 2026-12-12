@@ -5,7 +5,8 @@
 # timestamp is ~1.4 s (the muxer default), for the non-zero start time path. And three AVI files
 # (docs/decisions/0007): avi-h264-mp3.avi (H.264 High with B-frames + VBR MP3, plays in the browser),
 # avi-xvid-mp3.avi and avi-xvid-ac3.avi (MPEG-4 Part 2 "Xvid": needs the relay to convert the video),
-# and avi-h264-noidx.avi: avi-h264-mp3.avi without its index (idx1 cut, AVIF_HASINDEX cleared).
+# and avi-h264-noidx.avi: avi-h264-mp3.avi without its index (idx1 cut, AVIF_HASINDEX cleared);
+# avi-h264-noidx-long.avi: the same layout, 40 s 320x180.
 # Needs an ffmpeg with libx264 + libxvid + libmp3lame + ac3 + libaom on PATH (scripts/relay-ffmpeg.sh
 # lays out one that has them all), or:
 #   FFMPEG=$(node -e "console.log(require('ffmpeg-static'))") after `npm i --no-save ffmpeg-static`
@@ -70,7 +71,8 @@ ASS
   -c:a libmp3lame -q:a 5 \
   avi-h264-mp3.avi
 # No index: the player scans movi while playing and shows the avi-no-index notice.
-node - avi-h264-mp3.avi avi-h264-noidx.avi <<'JS'
+strip_idx1() { # $1 → $2 without idx1, AVIF_HASINDEX cleared
+  node - "$1" "$2" <<'JS'
 const fs = require('node:fs');
 const [src, dst] = process.argv.slice(2);
 const b = fs.readFileSync(src);
@@ -89,6 +91,17 @@ out.writeUInt32LE(out.length - 8, 4); // RIFF size
 out.writeUInt32LE(out.readUInt32LE(32 + 12) & ~0x10, 32 + 12);
 fs.writeFileSync(dst, out);
 JS
+}
+strip_idx1 avi-h264-mp3.avi avi-h264-noidx.avi
+# 40 s without an index: long enough that seeks right after the start pass the movi scan
+# (e2e/seek-stress.spec.ts: the player clamps them to what it has scanned).
+"$FFMPEG" -hide_banner -loglevel error -y \
+  -f lavfi -i testsrc2=size=320x180:rate=24:duration=40 \
+  -f lavfi -i sine=frequency=440:duration=40 \
+  -c:v libx264 -preset veryfast -bf 2 -g 48 -pix_fmt yuv420p -b:v 160k \
+  -c:a libmp3lame -q:a 5 \
+  "$tmp/long.avi"
+strip_idx1 "$tmp/long.avi" avi-h264-noidx-long.avi
 
 for audio in mp3 ac3; do
   case $audio in

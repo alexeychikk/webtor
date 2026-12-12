@@ -66,8 +66,11 @@ const EPSILON = 1e-7;
 /** The AVI format, with the demuxer it created (index mode, seek limit) once an input opened. */
 export type AviFormat = InputFormat & { readonly demuxer: AviDemuxer | null };
 
-/** The AVI input format for `new Input({ formats: [createAviFormat(mb, source), ...ALL_FORMATS] })`. */
-export function createAviFormat(mb: Mediabunny, source: ByteSource): AviFormat {
+/**
+ * The AVI input format for `new Input({ formats: [createAviFormat(mb, source), ...ALL_FORMATS] })`.
+ * `scanStep`: bytes of `movi` each step of a scan (no index) reads; the default is 512 KiB.
+ */
+export function createAviFormat(mb: Mediabunny, source: ByteSource, scanStep?: number): AviFormat {
   class AviInputFormat extends mb.InputFormat {
     demuxer: AviDemuxer | null = null;
     get name() {
@@ -83,7 +86,7 @@ export function createAviFormat(mb: Mediabunny, source: ByteSource): AviFormat {
     }
     /** Mediabunny internal: the demuxer for an input this format can read. */
     _createDemuxer(): AviDemuxer {
-      return (this.demuxer = new AviDemuxer(mb, source));
+      return (this.demuxer = new AviDemuxer(mb, source, scanStep));
     }
   }
   return new AviInputFormat();
@@ -134,6 +137,7 @@ export class AviDemuxer {
   constructor(
     readonly mb: Mediabunny,
     private readonly source: ByteSource,
+    private readonly scanStep?: number,
   ) {
     this.reader = new BlockReader(source, this.abort.signal);
   }
@@ -241,6 +245,7 @@ export class AviDemuxer {
       moviEnd,
       riffEnd,
       (s, at, n) => this.isKeyChunk(streams[s], at, n),
+      this.scanStep,
     );
     this.index = index;
     // The first part of each stream's index, to open the tracks.
@@ -965,6 +970,25 @@ export class AviAudioBacking extends AviBacking {
       const frame = pos < this.streamLength ? this.clip(pos, whole) : null;
       return frame && frame.size > 0 ? { pos, frame } : null;
     }
+    return (await this.chainedFrameAt(pos)) ?? this.searchFrame(pos);
+  }
+
+  /**
+   * The frame at `pos` if the next header follows it (or the stream ends there): what `searchFrame`
+   * finds first when the stream is in step, without growing the `movi` scan by its look-ahead.
+   */
+  private async chainedFrameAt(pos: number): Promise<{ pos: number; frame: AudioFrame } | null> {
+    const frame = await this.frameAt(pos);
+    if (!frame) return null;
+    const nextAt = pos + frame.size;
+    const headerSize = this.framer.headerSize;
+    await this.need(nextAt + headerSize);
+    if (nextAt >= this.streamLength) return nextAt === this.streamLength ? { pos, frame } : null;
+    return this.framer.parse(await this.readStream(nextAt, headerSize), 0) ? { pos, frame } : null;
+  }
+
+  private async searchFrame(pos: number): Promise<{ pos: number; frame: AudioFrame } | null> {
+    const framer = this.framer;
     const WINDOW = 16 * 1024;
     for (let start = pos; start < pos + 256 * 1024; start += WINDOW) {
       // The window plus room for the frame after a header found in it (largest: DTS, 16 KiB).

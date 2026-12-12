@@ -555,7 +555,13 @@ test.describe('seek stress', () => {
     await streak(page, 3, false, '3 × ← after the background');
   });
 
-  for (const file of ['vbr.mp4', 'vbr.ts', 'sample.mkv', 'avi-h264-mp3.avi'] as const) {
+  for (const file of [
+    'vbr.mp4',
+    'vbr.ts',
+    'sample.mkv',
+    'avi-h264-mp3.avi',
+    'avi-h264-noidx.avi',
+  ] as const) {
     test(`streaks on ${file}`, async ({ page }) => {
       await open(page, await fixtureMagnet(file), file, {
         ipad: true,
@@ -656,36 +662,36 @@ test.describe('seek stress', () => {
     await drawnAt(7.5, '→ after the reopen');
   });
 
-  test('avi-h264-noidx.avi (no index): seeks clamp to the scanned part, then streaks land', async ({
+  test('avi-h264-noidx-long.avi (no index): a seek past the scan clamps, then streaks land', async ({
     page,
   }) => {
-    await open(page, await fixtureMagnet('avi-h264-noidx.avi'), 'avi-h264-noidx.avi', {
-      ipad: true,
-      slowSeedMs: 100,
-    });
-    await expect(page.locator('[data-testid="notice"][data-code="avi-no-index"]')).toBeAttached();
+    // The `movi` scan follows the reads, 16 KiB (~0.7 s) a step here; Mediabunny's packet prefetch
+    // keeps it well ahead of the playhead, but right after the start not at the end yet: a seek to
+    // the end stops at what it has scanned.
+    const file = 'avi-h264-noidx-long.avi';
+    await page.addInitScript(() =>
+      localStorage.setItem('webtor:avi-scan-step-bytes', String(16 * 1024)),
+    );
+    await open(page, await fixtureMagnet(file), file, { ipad: true, slowSeedMs: 100 });
     const d = await duration(page);
-    // The `movi` scan is only a few seconds ahead of the playhead: a seek past it stops there.
     const from = (await state(page)).t;
     await setFloor(page, from);
-    await seek(page, 'script', d - 1);
+    await seek(page, 'script', d - 0.5);
     await expect
       .poll(async () => ((await state(page)).seeking ? -1 : (await state(page)).t), {
+        message: 'clamped seek lands',
         timeout: 20_000,
       })
       .toBeGreaterThan(from);
-    const clamped = (await state(page)).t;
-    expect(clamped, 'clamped to the scanned part').toBeLessThan(d - 2);
-    await lands(page, clamped, 'clamped seek');
-    // Once played through, the scan has seen every frame: seeks are unlimited.
-    await expect
-      .poll(() => video(page).evaluate((v: HTMLVideoElement) => v.ended), { timeout: 40_000 })
-      .toBe(true);
-    await step(page, 'script', 1, 'start');
-    await streak(page, Math.floor((d - 3) / 5), true, '→ to near the end');
-    await streak(page, 2, false, '2 × ← from near the end');
-    await step(page, 'script', d / 2, 'middle');
-    await streak(page, 1, false, '←');
+    const at = (await state(page)).t;
+    expect(at, 'clamped to the scanned part').toBeLessThan(d - 3);
+    await expect(page.locator('[data-testid="notice"][data-code="avi-no-index"]')).toBeAttached();
+    await lands(page, at, 'clamped seek');
+    // Reads past the scanned part grow the scan: the rest of the file is seekable.
+    await streak(page, 3, true, '3 × → past the clamp');
+    await streak(page, 5, false, '5 × ←', 120);
+    await step(page, 'bar', d - 6, 'bar near the end');
+    await streak(page, 8, false, '8 × ← quick');
     await step(page, 'script', 0, 'back to 0, asked');
   });
 

@@ -218,6 +218,15 @@ function readCacheBytes(): number | undefined {
   }
 }
 
+/** e2e: a short `movi` scan step, so a small AVI without an index keeps its seeks limited. */
+function aviScanStepBytes(): number | undefined {
+  try {
+    return Number(localStorage.getItem('webtor:avi-scan-step-bytes')) || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** e2e uses a few seconds so the 12 s fixture exercises back-pressure and seek restarts. */
 function bufferAheadSeconds(): number {
   try {
@@ -483,7 +492,7 @@ export class MsePlayer {
     const bytes = new ByteWindow(readSlackBytes());
     const readCache = readCacheBytes();
     const source = trackedSource(file, bytes);
-    const aviFormat = createAviFormat(mb, source);
+    const aviFormat = createAviFormat(mb, source, aviScanStepBytes());
     const input = new mb.Input({
       // Our AVI demuxer (ADR 0007) on Mediabunny's internals; Mediabunny is pinned for it.
       formats: [aviFormat, ...mb.ALL_FORMATS],

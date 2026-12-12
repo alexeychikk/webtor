@@ -161,6 +161,26 @@ describe('AVI demuxer through Mediabunny (internals guard)', () => {
     indexed.dispose();
   });
 
+  it('a short scan step keeps seeks limited to what the reads have scanned', async () => {
+    const source = memorySource(fixture('avi-h264-noidx-long.avi'));
+    const format = createAviFormat(mb, source, 16 * 1024);
+    const input = new mb.Input({
+      formats: [format],
+      source: new mb.CustomSource({ getSize: () => source.size, read: source.read }),
+    });
+    const video = new mb.EncodedPacketSink((await input.getPrimaryVideoTrack())!);
+    const audio = new mb.EncodedPacketSink((await input.getPrimaryAudioTrack())!);
+    let v = (await video.getFirstPacket())!;
+    while (v.timestamp < 10) v = (await video.getNextPacket(v))!;
+    // Each audio packet is found right where the last one ended: no search ahead (~10 s of this MP3).
+    let a = (await audio.getFirstPacket())!;
+    while (a.timestamp < 10) a = (await audio.getNextPacket(a))!;
+    const limit = format.demuxer!.seekLimit()!;
+    expect(limit).toBeGreaterThan(10);
+    expect(limit).toBeLessThan(14);
+    input.dispose();
+  });
+
   it('gives the keyframe positions for the seek bar: from idx1 and from the movi scan', async () => {
     const indexedSource = memorySource(fixture('avi-h264-mp3.avi'));
     const indexedFormat = createAviFormat(mb, indexedSource);
