@@ -2,6 +2,7 @@ import { statSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import { covers, expectEvicted, expectNoGap, layer } from './support/downloaded';
 import { fixtureMagnet } from './support/fixtures';
+import { onLivePage } from './support/live-page';
 
 // e2e/fixtures/resume/movie.mkv: 40 s, the largest file of the `resume` torrent (ADR 0012).
 // vbr.mp4 / vbr.ts: 30 s, 93 % of the bytes in the first 15 s; vbr.ts has no index (seeks probe).
@@ -130,6 +131,7 @@ for (const [fixture, file, far, ahead] of [
 ] as const) {
   test(`${file}: far seeks complete, play on and keep the bytes at the playhead`, async ({
     page,
+    browser,
     browserName,
   }) => {
     // WebKit's GStreamer start (CLAUDE.md "The start") with vbr.ts, 4 s ahead and the small cache
@@ -138,26 +140,30 @@ for (const [fixture, file, far, ahead] of [
     // the seeks are checked, the window's evictions and the layer on the other fixtures.
     const tsOnWebKit = file === 'vbr.ts' && browserName === 'webkit';
     const checkLayer = !tsOnWebKit;
-    test.setTimeout(90_000);
-    await windowed(page, !tsOnWebKit);
-    const magnet = await fixtureMagnet(fixture);
-    await page.goto(`./#magnet=${encodeURIComponent(magnet)}`);
-    await expect(page.getByTestId('status')).toContainText(file);
-    await expect.poll(() => currentTime(page), { timeout: 30_000 }).toBeGreaterThan(0.5);
+    // A hung WebKit web process (ADR 0003 "Web process hangs", ~1 run in 20 here, mostly right
+    // after the far seek) gets one more run on a new page.
+    test.setTimeout(150_000);
+    await onLivePage(page, browser, async (page) => {
+      await windowed(page, !tsOnWebKit);
+      const magnet = await fixtureMagnet(fixture);
+      await page.goto(`./#magnet=${encodeURIComponent(magnet)}`);
+      await expect(page.getByTestId('status')).toContainText(file);
+      await expect.poll(() => currentTime(page), { timeout: 30_000 }).toBeGreaterThan(0.5);
 
-    await seekTo(page, far);
-    await expect.poll(() => currentTime(page), { timeout: 30_000 }).toBeGreaterThan(far + 1);
-    await expectPlaysOn(page, `far forward to ${far} s`, checkLayer);
-    // The MPEG-TS demuxer reads the small file whole at the start, and the window then keeps
-    // its seek's probes, from the start of the file, for KEEP_BEHIND_S.
-    if (file !== 'vbr.ts') await expectEvicted(page, 1, 8);
+      await seekTo(page, far);
+      await expect.poll(() => currentTime(page), { timeout: 30_000 }).toBeGreaterThan(far + 1);
+      await expectPlaysOn(page, `far forward to ${far} s`, checkLayer);
+      // The MPEG-TS demuxer reads the small file whole at the start, and the window then keeps
+      // its seek's probes, from the start of the file, for KEEP_BEHIND_S.
+      if (file !== 'vbr.ts') await expectEvicted(page, 1, 8);
 
-    await seekTo(page, 2);
-    await expect.poll(() => currentTime(page), { timeout: 30_000 }).toBeGreaterThan(3);
-    await expectPlaysOn(page, 'far back to 2 s', checkLayer);
-    await video(page).evaluate((v: HTMLVideoElement) => v.pause());
-    if (!tsOnWebKit) await expectEvicted(page, ahead[0], ahead[1]);
-    await expect(page.getByTestId('error')).toHaveCount(0);
+      await seekTo(page, 2);
+      await expect.poll(() => currentTime(page), { timeout: 30_000 }).toBeGreaterThan(3);
+      await expectPlaysOn(page, 'far back to 2 s', checkLayer);
+      await video(page).evaluate((v: HTMLVideoElement) => v.pause());
+      if (!tsOnWebKit) await expectEvicted(page, ahead[0], ahead[1]);
+      await expect(page.getByTestId('error')).toHaveCount(0);
+    });
   });
 }
 

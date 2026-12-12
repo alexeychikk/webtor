@@ -167,12 +167,17 @@ async function seek(page: Page, how: How, to: number) {
 /** `n` → (or ←) presses in a row, each `gapMs` apart; returns the target they add up to. */
 async function keys(page: Page, n: number, forward: boolean, gapMs = 0): Promise<number> {
   const from = (await state(page)).t;
-  const d = await duration(page);
   for (let i = 0; i < n; i++) {
     await page.keyboard.press(forward ? 'ArrowRight' : 'ArrowLeft');
     if (gapMs) await page.waitForTimeout(gapMs);
   }
-  return Math.min(d, Math.max(0, from + (forward ? 5 : -5) * n));
+  return Math.min(await knownDuration(page), Math.max(0, from + (forward ? 5 : -5) * n));
+}
+
+/** The duration, once known: it reads NaN while a reopen's new MediaSource is not open yet. */
+async function knownDuration(page: Page): Promise<number> {
+  await expect.poll(() => duration(page), { message: 'duration known' }).toBeGreaterThan(0);
+  return duration(page);
 }
 
 /** The selected embedded track shows "English <i>" at a paused check point on a cue. */
