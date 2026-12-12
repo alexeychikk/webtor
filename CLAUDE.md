@@ -234,7 +234,9 @@ docs/decisions/                ADRs
   order, when reads or seeks reach it. No usable index (no `AVIF_HASINDEX`/`idx1`, entries outside
   `movi`, truncated file) → `movi` scan while playing, notice `avi-no-index`, `MsePlayer` clamps
   seeks to `AviDemuxer.seekLimit()`, duration from the headers. Backings keep growing tables
-  (`sync`/`growUntil`); scan-mode lookups by time never scan ahead. PTS comes from POC type 0 ranks
+  (`sync`/`growUntil`); scan-mode lookups by time never scan ahead, and audio `resync` takes the
+  frame at the asked position before its look-ahead search. The scan reads 512 KiB a step
+  (`localStorage['webtor:avi-scan-step-bytes']` in e2e). PTS comes from POC type 0 ranks
   within a GOP (open GOPs and POC type 1 are approximated). MP3 is copied as `mp4a.6b`.
 - Lazy-load heavy parts: `mediabunny` when the first torrent is added, `@mediabunny/ac3|dts|aac-encoder`
   and `jassub` only when a track needs them.
@@ -426,7 +428,9 @@ activity`: any move, key or touch shows them for `hideDelay` (`auto-hide.ts`: `H
   controls, the fullscreen icon calls `webkitEnterFullscreen`; no fullscreen at all = no icon.
   Under 40rem of player width (container query `screen`) the bar is compact.
 - AVI fixtures (ADR 0007): `avi-h264-mp3.avi` (12 s 640×360 H.264 High with B-frames + VBR MP3; plays
-  in the browser), `avi-h264-noidx.avi` (the same without `idx1`: the scan path), `avi-xvid-mp3.avi`
+  in the browser), `avi-h264-noidx.avi` (the same without `idx1`: the scan path; scanned whole within
+  a second, Mediabunny's packet prefetch reads ~10 s ahead), `avi-h264-noidx-long.avi` (40 s 320×180,
+  no `idx1`: with a 16 KiB scan step a seek to the end right after the start is clamped), `avi-xvid-mp3.avi`
   and `avi-xvid-ac3.avi` (12 s 320×180 Xvid; need the relay). Synthetic RIFFs (OpenDML, AVIX, `rec `,
   truncation) are built in `src/lib/player/avi/index.test.ts`.
 - `hdr10-av1.mkv`: 6 s 320×180 AV1 10-bit BT.2020/PQ + AAC (HDR10 that Chromium plays; headless Chromium
