@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { FIXTURE_BASE, fixtureMagnet, relayStack } from './support/fixtures';
-import { selectAudio, selectSubtitle, wakeControls } from './support/player';
+import { closeMenu, openMenu, selectAudio, selectSubtitle, wakeControls } from './support/player';
 
 // Repeated seeking (ADR 0003 "Seek guard"): streaks of forward and backward seeks through every
 // control, under iPad-like limits (Safari's SourceBuffer quota, a short buffer-ahead, a tight piece
@@ -8,7 +8,7 @@ import { selectAudio, selectSubtitle, wakeControls } from './support/player';
 // is on the intended target (never 0 unless asked), the video plays on from there, no error card
 // and no spinner is left, and the selected embedded subtitle track still shows its cue.
 // e2e/fixtures/resume/movie.mkv: 40 s, embedded:4 "English" = one 1 s cue every 2 s ("English <i>"
-// from 2i to 2i + 1 s).
+// from 2i to 2i + 1 s). sample.mkv: embedded:5 "Russian · ASS" has events at 2–4 s and 6–9 s.
 //
 // `SEEK_STRESS=<n>` repeats the core streak n times (e.g.
 // `SEEK_STRESS=50 pnpm exec playwright test --project=webkit seek-stress -g stress`); each run that
@@ -221,6 +221,59 @@ async function core(page: Page) {
   await streak(page, 5, true, '5 × → quick', 120);
   await streak(page, 3, false, '3 × ←');
 }
+
+/** What WebKit's GStreamer backend does on a packet `avdec_h264` rejects: the player reopens the file. */
+async function decodeError(page: Page) {
+  const before = (await state(page)).src;
+  await video(page).evaluate((v: HTMLVideoElement) => {
+    Object.defineProperty(v, 'error', {
+      configurable: true,
+      get: () => ({ code: 3, message: 'Failed to send data for decoding' }),
+    });
+    v.dispatchEvent(new Event('error'));
+    Reflect.deleteProperty(v, 'error');
+  });
+  await expect
+    .poll(async () => (await state(page)).src, { message: 'reopened', timeout: 15_000 })
+    .not.toBe(before);
+}
+
+/** Pauses and seeks to `t`, without a drop to 0 counted on the way. */
+async function pausedAt(page: Page, t: number) {
+  await setFloor(page, t);
+  await video(page).evaluate(
+    (v: HTMLVideoElement, t) =>
+      new Promise<void>((resolve) => {
+        v.pause();
+        v.addEventListener('seeked', () => resolve(), { once: true });
+        v.currentTime = t;
+      }),
+    t,
+  );
+}
+
+/** Text of the cues the showing text tracks show. */
+const shownCues = (page: Page) =>
+  video(page).evaluate((v: HTMLVideoElement) =>
+    [...v.textTracks]
+      .filter((x) => x.mode === 'showing')
+      .flatMap((x) => [...(x.activeCues ?? [])].map((c) => (c as VTTCue).text)),
+  );
+
+/** Non-transparent pixels on the JASSUB overlay (read like e2e/ass.spec.ts). */
+const paintedPixels = (page: Page) =>
+  page.getByTestId('ass-canvas').evaluate((c: HTMLCanvasElement) => {
+    if (!c.width || !c.height) return 0;
+    const copy = document.createElement('canvas');
+    copy.width = c.width;
+    copy.height = c.height;
+    const ctx = copy.getContext('2d')!;
+    ctx.drawImage(c, 0, 0);
+    const { data } = ctx.getImageData(0, 0, c.width, c.height);
+    let n = 0;
+    for (let i = 3; i < data.length; i += 4) if (data[i]! > 0) n++;
+    return n;
+  });
 
 const resumeMagnet = () => fixtureMagnet('resume');
 
@@ -502,7 +555,13 @@ test.describe('seek stress', () => {
     await streak(page, 3, false, '3 × ← after the background');
   });
 
-  for (const file of ['vbr.mp4', 'vbr.ts', 'sample.mkv'] as const) {
+  for (const file of [
+    'vbr.mp4',
+    'vbr.ts',
+    'sample.mkv',
+    'avi-h264-mp3.avi',
+    'avi-h264-noidx.avi',
+  ] as const) {
     test(`streaks on ${file}`, async ({ page }) => {
       await open(page, await fixtureMagnet(file), file, {
         ipad: true,
@@ -522,6 +581,153 @@ test.describe('seek stress', () => {
       await step(page, 'script', 0, 'back to 0, asked');
     });
   }
+
+  test('offset.ts (first frame at ~1.4 s): streaks both ways land, and seeks to 0', async ({
+    page,
+  }) => {
+    await open(page, await fixtureMagnet('offset.ts'), 'offset.ts', {
+      ipad: true,
+      slowSeedMs: 100,
+      noReadCache: true,
+    });
+    await step(page, 'script', 0.5, 'start');
+    await streak(page, 1, true, '→');
+    await streak(page, 1, false, '←');
+    await streak(page, 1, true, '→ again');
+    await step(page, 'script', 0, 'back to 0, asked');
+    await streak(page, 1, true, '→ from 0');
+    // From ~6 s, 2 × ← runs into 0.
+    await streak(page, 2, false, '2 × ← to 0');
+    await streak(page, 1, true, '→ after 0', 150);
+  });
+
+  test('12 × ← from the end of movie.mkv, playing', async ({ page }) => {
+    await open(page, await resumeMagnet(), 'movie.mkv', { ipad: true, slowSeedMs: 100 });
+    const d = await duration(page);
+    await step(page, 'script', d - 3, 'near the end');
+    await expect
+      .poll(async () => (await state(page)).t, { timeout: 10_000 })
+      .toBeGreaterThan(d - 2);
+    expect((await state(page)).paused).toBe(false);
+    await streak(page, 12, false, '12 × ← while playing');
+    await streak(page, 12, false, '12 × ← at 0');
+    await streak(page, 4, true, '4 × → after');
+  });
+
+  test('12 × ← from the end of movie.mkv, paused and ended', async ({ page }) => {
+    await open(page, await resumeMagnet(), 'movie.mkv', { ipad: true, slowSeedMs: 100 });
+    const d = await duration(page);
+    await pausedAt(page, d - 1);
+    await streak(page, 12, false, '12 × ← paused');
+    expect((await state(page)).paused).toBe(true);
+    await video(page).evaluate((v: HTMLVideoElement) => v.play());
+    await lands(page, 0, 'plays from 0');
+
+    await step(page, 'script', d - 2, 'near the end again');
+    await expect
+      .poll(() => video(page).evaluate((v: HTMLVideoElement) => v.ended), { timeout: 30_000 })
+      .toBe(true);
+    await streak(page, 12, false, '12 × ← ended');
+    await video(page).evaluate((v: HTMLVideoElement) => v.play());
+    await lands(page, 0, 'plays from 0 after the end');
+  });
+
+  test('styled ASS is drawn after streaks and a forced reopen', async ({ page }) => {
+    await open(page, await fixtureMagnet('sample.mkv'), 'sample.mkv', {
+      ipad: true,
+      subtitles: true,
+    });
+    await selectSubtitle(page, { value: 'embedded:5' });
+    await expect(page.getByTestId('ass-canvas')).toBeVisible({ timeout: 20_000 });
+    const drawnAt = async (t: number, what: string) => {
+      await pausedAt(page, t);
+      await expect
+        .poll(() => paintedPixels(page), { message: `${what}: drawn at ${t}`, timeout: 15_000 })
+        .toBeGreaterThan(100);
+      expect(await shownCues(page), `${what}: no text cue`).toEqual([]);
+      await video(page).evaluate((v: HTMLVideoElement) => v.play());
+    };
+    await step(page, 'script', 1, 'start');
+    await streak(page, 2, true, '2 × →');
+    await streak(page, 2, false, '2 × ←');
+    await drawnAt(7.5, 'after the streaks');
+    await step(page, 'script', 1, 'back to 1 s');
+    await streak(page, 1, true, '→');
+    const target = (await state(page)).t;
+    await decodeError(page);
+    await lands(page, target, 'after the forced reopen', 8);
+    await expect(page.getByTestId('ass-canvas')).toBeVisible();
+    await drawnAt(3, 'after the forced reopen');
+    await streak(page, 1, true, '→ after the reopen');
+    await drawnAt(7.5, '→ after the reopen');
+  });
+
+  test('avi-h264-noidx-long.avi (no index): a seek past the scan clamps, then streaks land', async ({
+    page,
+  }) => {
+    // The `movi` scan follows the reads, 16 KiB (~0.7 s) a step here; Mediabunny's packet prefetch
+    // keeps it well ahead of the playhead, but right after the start not at the end yet: a seek to
+    // the end stops at what it has scanned.
+    const file = 'avi-h264-noidx-long.avi';
+    await page.addInitScript(() =>
+      localStorage.setItem('webtor:avi-scan-step-bytes', String(16 * 1024)),
+    );
+    await open(page, await fixtureMagnet(file), file, { ipad: true, slowSeedMs: 100 });
+    const d = await duration(page);
+    const from = (await state(page)).t;
+    await setFloor(page, from);
+    await seek(page, 'script', d - 0.5);
+    await expect
+      .poll(async () => ((await state(page)).seeking ? -1 : (await state(page)).t), {
+        message: 'clamped seek lands',
+        timeout: 20_000,
+      })
+      .toBeGreaterThan(from);
+    const at = (await state(page)).t;
+    expect(at, 'clamped to the scanned part').toBeLessThan(d - 3);
+    await expect(page.locator('[data-testid="notice"][data-code="avi-no-index"]')).toBeAttached();
+    await lands(page, at, 'clamped seek');
+    // Reads past the scanned part grow the scan: the rest of the file is seekable.
+    await streak(page, 3, true, '3 × → past the clamp');
+    await streak(page, 5, false, '5 × ←', 120);
+    await step(page, 'bar', d - 6, 'bar near the end');
+    await streak(page, 8, false, '8 × ← quick');
+    await step(page, 'script', 0, 'back to 0, asked');
+  });
+
+  test('the subtitle delay stays applied after a forced reopen', async ({ page }) => {
+    await open(page, await resumeMagnet(), 'movie.mkv', { ipad: true, subtitles: true });
+    await selectSubtitle(page, { value: 'embedded:4' });
+    await openMenu(page, 'subtitles');
+    await page.getByTestId('subtitle-delay-plus').click();
+    await expect(page.getByTestId('subtitle-delay')).toHaveAttribute('data-delay', '0.5');
+    await closeMenu(page);
+    // +0.5 s: "English <i>" shows from 2i + 0.5 to 2i + 1.5 s.
+    const shifted = async (i: number, what: string) => {
+      await pausedAt(page, 2 * i + 1.25);
+      await expect
+        .poll(() => shownCues(page), { message: `${what}: cue ${i} late`, timeout: 20_000 })
+        .toEqual([`English ${i}`]);
+      await pausedAt(page, 2 * i + 0.25);
+      await expect
+        .poll(() => shownCues(page), { message: `${what}: cue ${i} not early`, timeout: 10_000 })
+        .toEqual([]);
+      await video(page).evaluate((v: HTMLVideoElement) => v.play());
+    };
+    await step(page, 'script', 4, 'start');
+    await shifted(2, 'before the reopen');
+    await streak(page, 3, true, '3 × →');
+    const target = (await state(page)).t;
+    await decodeError(page);
+    await lands(page, target, 'after the forced reopen', 8);
+    await shifted(Math.floor(target / 2), 'after the forced reopen');
+    // Cues the scan finds after the reopen are shifted too.
+    await step(page, 'script', 30, 'further on');
+    await shifted(16, 'found after the reopen');
+    await openMenu(page, 'subtitles');
+    await expect(page.getByTestId('subtitle-delay')).toHaveAttribute('data-delay', '0.5');
+    await closeMenu(page);
+  });
 });
 
 test.describe('seek stress on touch', () => {
