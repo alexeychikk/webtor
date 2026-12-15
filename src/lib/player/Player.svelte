@@ -60,6 +60,7 @@
     fullscreenElement,
     fullscreenMethod,
   } from './fullscreen';
+  import { coverViewport } from './viewport-fit';
   import type { PlayerController, Phase } from './controller.svelte';
   import PlayerControls from './PlayerControls.svelte';
   import { repeats, seekTarget, shortcutFor, volumeTarget, type ShortcutAction } from './shortcuts';
@@ -128,6 +129,10 @@
     return () => {
       for (const type of events) document.removeEventListener(type, update);
     };
+  });
+
+  $effect(() => {
+    if (fullscreen) return coverViewport();
   });
 
   /** The fullscreen button, the `f` shortcut and a double-click on the picture. */
@@ -1091,12 +1096,19 @@
   video.placeholder {
     aspect-ratio: 16 / 9;
   }
+  /*
+   * Fullscreen: the video is the whole screen element (the browser sizes that to the viewport) and
+   * `object-fit` letterboxes the picture in it, so nothing else in the screen can move it, and the
+   * ASS canvas (placed from the video's box) stays on it. iPad: `coverViewport` (ADR 0008
+   * "Fullscreen layout").
+   */
   .screen.fullscreen {
-    display: flex;
-    align-items: center;
     border-radius: 0;
   }
   .screen.fullscreen video {
+    position: absolute;
+    inset: 0;
+    width: 100%;
     height: 100%;
     max-height: none;
   }

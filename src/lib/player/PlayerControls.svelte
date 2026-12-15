@@ -143,7 +143,7 @@
 <div class="scrim bottom" class:shown aria-hidden="true"></div>
 
 {#if title}
-  <div class="top-strip" class:shown>
+  <div class="top-strip" class:shown class:fullscreen>
     <p class="title" data-testid="title">{title}</p>
   </div>
 {/if}
@@ -152,6 +152,7 @@
   class="controls"
   class:shown
   class:touch
+  class:fullscreen
   data-testid="controls"
   data-player-controls
   data-player-bar
@@ -332,6 +333,17 @@
   }
   .controls.shown {
     pointer-events: auto;
+  }
+  /* Fullscreen covers the whole screen (viewport-fit=cover): keep text and buttons in the safe area. */
+  .top-strip.fullscreen {
+    padding: calc(var(--space-3) + env(safe-area-inset-top))
+      calc(var(--space-4) + env(safe-area-inset-right)) var(--space-3)
+      calc(var(--space-4) + env(safe-area-inset-left));
+  }
+  .controls.fullscreen {
+    padding: 0 calc(var(--space-2) + env(safe-area-inset-right))
+      calc(var(--space-1) + env(safe-area-inset-bottom))
+      calc(var(--space-2) + env(safe-area-inset-left));
   }
   .row {
     display: flex;
