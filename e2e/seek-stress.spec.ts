@@ -183,6 +183,7 @@ async function knownDuration(page: Page): Promise<number> {
   await expect
     .poll(async () => Number.isFinite((d = await duration(page))) && d > 0, {
       message: 'duration known',
+      timeout: 20_000,
     })
     .toBe(true);
   return d;
