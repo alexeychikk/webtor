@@ -16,8 +16,10 @@ describe('withViewportFit', () => {
     );
   });
 
-  it('removes viewport-fit for null', () => {
-    expect(withViewportFit(`${page}, Viewport-Fit = cover`, null)).toBe(page);
+  it('matches the key case-insensitively, spaces around it too', () => {
+    expect(withViewportFit(`${page}, Viewport-Fit = auto`, 'cover')).toBe(
+      `${page}, viewport-fit=cover`,
+    );
   });
 
   it('copes with an empty content', () => {

@@ -577,7 +577,7 @@
     return () => root.removeEventListener('mouseleave', hideControls);
   });
 
-  // Errors and notices (docs/decisions/0008 "Fullscreen layout"): a card or toasts. A dismissed toast stays away
+  // Errors and notices (docs/decisions/0008 §5): a card or toasts. A dismissed toast stays away
   // until the file changes.
   let dismissed = $state(new Set<PlaybackErrorCode>());
   $effect(() => {
@@ -1099,7 +1099,8 @@
   /*
    * Fullscreen: the video is the whole screen element (the browser sizes that to the viewport) and
    * `object-fit` letterboxes the picture in it, so nothing else in the screen can move it, and the
-   * ASS canvas (placed from the video's box) stays on it. iPad: `coverViewport` (ADR 0008 "Fullscreen layout").
+   * ASS canvas (placed from the video's box) stays on it. iPad: `coverViewport` (ADR 0008
+   * "Fullscreen layout").
    */
   .screen.fullscreen {
     border-radius: 0;
