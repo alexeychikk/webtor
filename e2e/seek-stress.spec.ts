@@ -121,7 +121,7 @@ async function landsOn(page: Page, target: number, what: string, runOn: number) 
   const s = await state(page);
   expect(s.t, `${what}: not past ${target.toFixed(1)}`).toBeLessThan(target + runOn);
   // Close to the end it may end first: no frames to wait for.
-  if (!s.paused && target < (await duration(page)) - 3) {
+  if (!s.paused && target < (await knownDuration(page)) - 3) {
     await expect
       .poll(async () => (await state(page)).t, {
         message: `${what}: plays on`,
@@ -157,7 +157,7 @@ async function seek(page: Page, how: How, to: number) {
     await video(page).evaluate((v: HTMLVideoElement, t) => (v.currentTime = t), to);
     return;
   }
-  const d = await duration(page);
+  const d = await knownDuration(page);
   await wakeControls(page);
   const bar = page.getByTestId('seek');
   const box = (await bar.boundingBox())!;
@@ -174,10 +174,19 @@ async function keys(page: Page, n: number, forward: boolean, gapMs = 0): Promise
   return Math.min(await knownDuration(page), Math.max(0, from + (forward ? 5 : -5) * n));
 }
 
-/** The duration, once known: it reads NaN while a reopen's new MediaSource is not open yet. */
+/**
+ * The duration, once known: it reads NaN while a reopen's new MediaSource is not open yet. The
+ * value the poll saw, not a second read: a reopen can start in between.
+ */
 async function knownDuration(page: Page): Promise<number> {
-  await expect.poll(() => duration(page), { message: 'duration known' }).toBeGreaterThan(0);
-  return duration(page);
+  let d = NaN;
+  await expect
+    .poll(async () => Number.isFinite((d = await duration(page))) && d > 0, {
+      message: 'duration known',
+      timeout: 20_000,
+    })
+    .toBe(true);
+  return d;
 }
 
 /** The selected embedded track shows "English <i>" at a paused check point on a cue. */
@@ -361,7 +370,7 @@ test.describe('seek stress', () => {
       .poll(() => video(page).evaluate((v: HTMLVideoElement) => v.ended), { timeout: 15_000 })
       .toBe(true);
     await step(page, 'bar', 10, 'bar back to 10 s');
-    const d = await duration(page);
+    const d = await knownDuration(page);
     for (const f of [0.25, 0.5, 0.75]) {
       await step(page, 'bar', d * f, `bar to ${f * 100} %`);
       await showsCue(page, `bar to ${f * 100} %`);
@@ -577,7 +586,7 @@ test.describe('seek stress', () => {
         // The Russian AC-3 track is transcoded in the browser.
         await selectAudio(page, { label: /Russian/ });
       }
-      const d = await duration(page);
+      const d = await knownDuration(page);
       await step(page, 'script', 1, 'start');
       await streak(page, Math.floor((d - 3) / 5), true, '→ to near the end');
       await streak(page, 2, false, '2 × ← from near the end');
@@ -608,7 +617,7 @@ test.describe('seek stress', () => {
 
   test('12 × ← from the end of movie.mkv, playing', async ({ page }) => {
     await open(page, await resumeMagnet(), 'movie.mkv', { ipad: true, slowSeedMs: 100 });
-    const d = await duration(page);
+    const d = await knownDuration(page);
     await step(page, 'script', d - 3, 'near the end');
     await expect
       .poll(async () => (await state(page)).t, { timeout: 10_000 })
@@ -621,7 +630,7 @@ test.describe('seek stress', () => {
 
   test('12 × ← from the end of movie.mkv, paused and ended', async ({ page }) => {
     await open(page, await resumeMagnet(), 'movie.mkv', { ipad: true, slowSeedMs: 100 });
-    const d = await duration(page);
+    const d = await knownDuration(page);
     await pausedAt(page, d - 1);
     await streak(page, 12, false, '12 × ← paused');
     expect((await state(page)).paused).toBe(true);
@@ -678,7 +687,7 @@ test.describe('seek stress', () => {
       localStorage.setItem('webtor:avi-scan-step-bytes', String(16 * 1024)),
     );
     await open(page, await fixtureMagnet(file), file, { ipad: true, slowSeedMs: 100 });
-    const d = await duration(page);
+    const d = await knownDuration(page);
     const from = (await state(page)).t;
     await setFloor(page, from);
     await seek(page, 'script', d - 0.5);
@@ -762,7 +771,7 @@ test.describe('seek stress on touch', () => {
       // Taps on the picture while the controls show only toggle them.
       await expect(page.getByTestId('controls')).toBeHidden({ timeout: 10_000 });
       const from = (await state(page)).t;
-      const target = Math.min(await duration(page), Math.max(0, from + by));
+      const target = Math.min(await knownDuration(page), Math.max(0, from + by));
       await setFloor(page, Math.min(from, target));
       await tapSide(page, side, taps);
       // The streak's taps go out as one seek a moment after the last (`SEEK_COALESCE_MS`).
