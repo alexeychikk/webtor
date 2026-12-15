@@ -48,6 +48,7 @@ export default defineConfig({
         'background.spec.ts',
         'seek-stress.spec.ts',
         'perf.spec.ts',
+        'fullscreen-layout.spec.ts',
       ],
       use: { ...devices['Desktop Safari'] },
     },

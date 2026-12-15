@@ -28,6 +28,16 @@ only the link input, the relay and help remain.
   Fullscreen keeps the ADR 0004 split: the player container where it can go fullscreen (the ASS
   canvas stays over the picture), `webkitEnterFullscreen` on the bare `<video>` on iPhone (native
   fullscreen UI, text subtitles), no fullscreen button where neither exists.
+- **Fullscreen layout.** In container fullscreen the `<video>` is absolutely positioned over the
+  whole screen element (`inset: 0`, 100 % × 100 %) and `object-fit: contain` letterboxes the picture
+  in it. Nothing else in the screen is in flow, so the controls hiding, menus or subtitles can't move
+  it, and the ASS canvas (placed by JASSUB from the video's box) stays on it. While fullscreen, the
+  viewport meta carries `viewport-fit=cover` (`coverViewport`, `viewport-fit.ts`; restored on exit,
+  so the windowed page is unchanged). iPad Safari otherwise lays the page out inside the window's
+  safe area, which changes when the status bar and Safari's fullscreen overlay hide a few seconds
+  in: WebKit resizes the page and the picture jumps (WebKit bug 267468, fixed only for some cases).
+  With `cover` the page keeps the whole screen and the safe area reaches CSS only as `env()`: the
+  title strip and control bar pad by `env(safe-area-inset-*)`, the picture never does.
 - **Touch gestures on the picture** (touch and pen; the mouse keeps click = play/pause): a tap
   toggles the controls, a double-tap on the left/right third seeks ∓5 s in doubling streaks
   (`touch-seek.ts`), and **press and hold** on a side (`touch-hold.ts`, 450 ms without moving

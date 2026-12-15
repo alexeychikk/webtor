@@ -44,6 +44,7 @@ pnpm test:e2e       # playwright: builds, serves on :4173, starts e2e fixture se
                     #   and the relay stack (:9100, relay :7882; needs Go, first build is slow).
                     #   Projects: chromium runs every spec; firefox runs smoke.spec.ts, webkit smoke + seek-end + seek-tail + start-stress
                     #   + piece-window + seek-downloaded + seek-quick + touch-hold + background + seek-stress + perf
+                    #   + fullscreen-layout
                     #   (`--project=chromium` to skip them; `playwright install firefox webkit` once)
 pnpm format         # prettier (CI runs format:check)
 pnpm build          # → dist/
@@ -427,6 +428,12 @@ activity`: any move, key or touch shows them for `hideDelay` (`auto-hide.ts`: `H
   picture at an offset (`{ position: { x: 80, y: 120 } }`). iPhone (video-only fullscreen): the same
   controls, the fullscreen icon calls `webkitEnterFullscreen`; no fullscreen at all = no icon.
   Under 40rem of player width (container query `screen`) the bar is compact.
+  **Fullscreen layout** (ADR 0008): the `<video>` is `position: absolute; inset: 0` over the whole
+  screen (`object-fit: contain`), never in a flex/flow layout, so nothing in the screen moves the
+  picture. While fullscreen the viewport meta gets `viewport-fit=cover` (`coverViewport`): iPad Safari
+  otherwise resizes the page when its status bar/overlay hide a few seconds in, and the picture shifted
+  down. Controls pad by `env(safe-area-inset-*)`, the picture never. e2e: `e2e/fullscreen-layout.spec.ts`
+  (chromium + webkit, 1024×768 touch: still through hide/show/menus/subtitles, re-centred on resize).
 - AVI fixtures (ADR 0007): `avi-h264-mp3.avi` (12 s 640×360 H.264 High with B-frames + VBR MP3; plays
   in the browser), `avi-h264-noidx.avi` (the same without `idx1`: the scan path; scanned whole within
   a second, Mediabunny's packet prefetch reads ~10 s ahead), `avi-h264-noidx-long.avi` (40 s 320×180,
