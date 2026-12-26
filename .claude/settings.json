@@ -1,0 +1,30 @@
+{
+  "permissions": {
+    "allow": [
+      "Read",
+      "Write",
+      "Edit",
+      "Update",
+      "Bash",
+      "PowerShell",
+      "Skill",
+      "WebFetch",
+      "WebSearch",
+      "mcp__ide__*",
+      "mcp__codebase-memory-mcp__*",
+      "mcp__plugin_chrome-devtools-mcp_chrome-devtools__*",
+      "mcp__plugin_playwright_playwright__*",
+      "mcp__plugin_github_github__*",
+      "mcp__alexich-ai__*"
+    ]
+  },
+  "enableAllProjectMcpServers": true,
+  "enabledPlugins": {
+    "superpowers@claude-plugins-official": true,
+    "typescript-lsp@claude-plugins-official": true,
+    "chrome-devtools-mcp@claude-plugins-official": true,
+    "example-skills@anthropic-agent-skills": true,
+    "playwright@claude-plugins-official": true
+  },
+  "autoMemoryEnabled": false
+}

@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "alexich-ai": {
+      "headers": {
+        "Authorization": "Bearer ${ALEXICH_AI_TOKEN}"
+      },
+      "type": "http",
+      "url": "https://api.alexich.ai/mcp"
+    }
+  }
+}
