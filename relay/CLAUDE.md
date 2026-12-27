@@ -74,4 +74,13 @@ contract is `src/lib/torrent/relay.ts`: change both together. Flags and behaviou
 - `scripts/bench-webtorrent.mjs` measures loopback throughput through WebTorrent in Chromium (see
   the root Playwright setup). Knobs: `BENCH_RTT_MS` (page↔relay delay proxy), `BENCH_SWARM_RTT_MS`
   (relay↔seeder), `BENCH_PIECE`, `BENCH_WEB_CONNS` (`maxWebConns`), `BENCH_URLS`, `BENCH_RELAY_ARGS`.
+- VPN (`internal/vpn`, ADR 0013): WireGuard in userspace (wireguard-go on gVisor's stack), off without
+  `-vpn-token`. `Options.VPN` is mounted under `/{VPNToken}/`, apart from the relay token's API. Keys,
+  the UAPI config and device configs are secrets: never in an error or a log line. Devices reach
+  public addresses only (`allowed`); keep new address ranges in `blocked`. `forward.go`'s UDP handler
+  runs on the stack's receive path and must not block. Tests run a real WireGuard client over loopback
+  (`Options.route` maps a documentation address to 127.0.0.1). gVisor's version is the one
+  wireguard-go's `tun/netstack` asks for: upgrade the two together.
+- On Windows many `internal/relay` tests fail for lack of file semantics (locked `.torrent.bolt.db`, `?`
+  in names), not the code; run them on Linux: `docker run --rm -v <repo>/relay:/src -w /src golang:1.27 go test ./...`.
 - No GitHub Actions (root `CLAUDE.md`).

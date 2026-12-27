@@ -2,6 +2,7 @@
   import CircleQuestionMark from '@lucide/svelte/icons/circle-question-mark';
   import FileUp from '@lucide/svelte/icons/file-up';
   import FolderOpen from '@lucide/svelte/icons/folder-open';
+  import GlobeLock from '@lucide/svelte/icons/globe-lock';
   import Magnet from '@lucide/svelte/icons/magnet';
   import Play from '@lucide/svelte/icons/play';
   import RotateCcwClock from '@lucide/svelte/icons/rotate-ccw-clock';
@@ -22,6 +23,8 @@
   import { checkRelayUrl } from './lib/torrent/relay';
   import { relaySettings } from './lib/torrent/relay-settings.svelte';
   import { isTorrentId } from './lib/torrent/trackers';
+  import VpnDialog from './lib/vpn/VpnDialog.svelte';
+  import { vpnSettings } from './lib/vpn/vpn-settings.svelte';
   import {
     magnetHash,
     readFileFromHash,
@@ -325,6 +328,15 @@
         />
         {#if relaySettings.base}<span class="dot" aria-hidden="true"></span>{/if}
       </span>
+      {#if relaySettings.base}
+        <IconButton
+          testid="vpn-button"
+          icon={GlobeLock}
+          label="VPN"
+          aria-haspopup="dialog"
+          onclick={() => (vpnSettings.dialogOpen = true)}
+        />
+      {/if}
       <IconButton
         testid="why-button"
         icon={CircleQuestionMark}
@@ -354,6 +366,7 @@
     </div>
   {/if}
   <RelayDialog onchange={relayChanged} {diagnostics} />
+  <VpnDialog />
   <WhyDialog />
   <HistoryDialog {controller} onpick={(entry) => void openFromHistory(entry)} />
 </div>

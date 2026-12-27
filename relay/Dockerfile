@@ -43,8 +43,9 @@ FROM gcr.io/distroless/static-debian12:nonroot
 # /usr/local/bin/ffmpeg (on PATH) and /licenses/ffmpeg/.
 COPY --from=ffmpeg /out/ /
 COPY --from=relay /webtor-relay /webtor-relay
-# 7881: HTTP (put HTTPS in front, see README). 42069: BitTorrent peers, TCP and uTP (UDP).
-EXPOSE 7881 42069/tcp 42069/udp
+# 7881: HTTP (put HTTPS in front, see README). 42069: BitTorrent peers, TCP and uTP (UDP). 51820: the
+# optional VPN (only with WEBTOR_RELAY_VPN_TOKEN).
+EXPOSE 7881 42069/tcp 42069/udp 51820/udp
 # Token and open torrents' data; distroless's /home/nonroot is owned by the non-root user, so a
 # named volume mounted here is writable.
 VOLUME /home/nonroot

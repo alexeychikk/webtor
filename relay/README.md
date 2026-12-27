@@ -68,6 +68,28 @@ torrent client.
 Peers find you faster when port `42069` (TCP and UDP, `-peer-port`) is reachable from the internet
 (router port forwarding or UPnP). The relay works without it, with fewer peers.
 
+## VPN (optional)
+
+The relay can also be a VPN, so you can browse from its address. That makes sense on a server; on your
+own computer it changes nothing. It is a [WireGuard](https://www.wireguard.com/) server built into the
+binary (no root, nothing else to install) and has nothing to do with torrents. Why and how:
+[ADR 0013](../docs/decisions/0013-relay-vpn.md).
+
+1. Give the relay a VPN token, 24+ characters of `A-Z a-z 0-9 . _ ~ -` and not the relay token, for
+   example from `openssl rand -hex 24`: set `WEBTOR_RELAY_VPN_TOKEN` and restart it. It prints
+   `VPN: on (WireGuard, UDP port 51820)`. On Oracle Cloud, see
+   [Turn on the VPN](#oracle-cloud-in-one-click) below.
+2. Open UDP port `51820` (`-vpn-port`) in the server's firewall; with Docker also `-p 51820:51820/udp`.
+3. In the app, click the VPN button next to the relay button and enter the token. Pick a device
+   number, download its config or scan the QR code with the [WireGuard app](https://www.wireguard.com/install/),
+   and activate the tunnel.
+
+While it is on, all of the device's traffic goes through the relay. There are five devices; each number
+works in one place at a time. The configs hold private keys and come from the token, so they stay valid
+as long as the token and the relay's address do. A new token replaces them all: that is how you lock
+out a lost device. Devices reach public addresses only, never the relay's own network. The network you
+are on must let UDP through.
+
 ## Run on a server
 
 ### Oracle Cloud in one click
@@ -89,6 +111,7 @@ secrets.
    | `OCI_REGION`           | `region`: your **home** region, e.g. `eu-frankfurt-1` (Always Free runs only there)        |
    | `OCI_PRIVATE_KEY`      | the whole downloaded `.pem` file                                                           |
    | `RELAY_TOKEN`          | the relay's password, 32+ characters of `A-Z a-z 0-9 . _ ~ -` (`openssl rand -hex 24`)     |
+   | `RELAY_VPN_TOKEN`      | optional: turns on the [VPN](#vpn-optional); like `RELAY_TOKEN`, but another value         |
    | `OCI_COMPARTMENT_OCID` | optional: a compartment for it (default: the tenancy's root)                               |
    | `OCI_SSH_PUBLIC_KEY`   | optional: your SSH public key, to log in as `ubuntu@<ip>` (opens port 22; shut without it) |
 
@@ -141,6 +164,10 @@ The VM's shape sets the relay's speed: Oracle caps each VM's internet bandwidth 
   new VM starts next to the old one, takes over the reserved IP once it answers over HTTPS, and only
   then is the old VM terminated (if anything fails, the old VM keeps running). The VCN is kept. A
   plain `deploy` on a slower VM says what `upgrade` would gain and leaves it alone.
+- **Turn on the VPN** (or change a token): add the `RELAY_VPN_TOKEN` secret, then run the workflow with
+  `deploy` and `upgrade` checked. Tokens apply only to a new VM, so it replaces the current one the same
+  way as above, at the same speed and address. It opens `51820/udp`, too. Both A1 VMs count while they
+  exist together: Always Free has 1,500 A1 OCPU-hours a month, which leaves room for the overlap.
 - **Stable URL:** the reserved public IP (Oracle doesn't charge for public IPs) stays with the
   relay through upgrades, so its URL stays the same. A relay created before the script reserved IPs
   has an ephemeral one, which can't be kept: its first upgrade prints the new relay URL, and the app's
@@ -149,7 +176,8 @@ The VM's shape sets the relay's speed: Oracle caps each VM's internet bandwidth 
   its launch address for now; run `deploy` again and it moves the reserved IP there (the run prints
   the final URL).
 - **Update:** run `deploy` again. It reuses everything and reboots the VM, which installs the latest
-  release. A new `RELAY_TOKEN` or SSH key applies only to a new VM: run `destroy`, then `deploy`.
+  release. A new `RELAY_TOKEN`, `RELAY_VPN_TOKEN` or SSH key applies only to a new VM: run `deploy` with
+  `upgrade` (or `destroy`, then `deploy`).
 - **Video conversion:** the VM installs Ubuntu's `ffmpeg` (with libx264). It is on with 2 GB of memory
   or more, with libx264's faster `superfast` preset below 4 CPUs (A1 has one CPU per OCPU, so the
   default 2 OCPUs use it; the AMD shapes have two per OCPU). On the 1 GB `E2.1.Micro` it is off: too
@@ -334,6 +362,9 @@ Every flag can also be set by its environment variable (handy in Docker).
 | `-max-transcodes`       | `WEBTOR_RELAY_MAX_TRANSCODES`       | `1`                                                                   |
 | `-transcode-preset`     | `WEBTOR_RELAY_TRANSCODE_PRESET`     | `veryfast` (libx264: `ultrafast` … `veryslow`)                        |
 | `-transcode-max-height` | `WEBTOR_RELAY_TRANSCODE_MAX_HEIGHT` | `720`                                                                 |
+| `-vpn-token`            | `WEBTOR_RELAY_VPN_TOKEN`            | none: the VPN is off (prefer the variable: flags show in `ps`)        |
+| `-vpn-port`             | `WEBTOR_RELAY_VPN_PORT`             | `51820` (UDP)                                                         |
+| `-vpn-dns`              | `WEBTOR_RELAY_VPN_DNS`              | `1.1.1.1, 1.0.0.1` (used by VPN devices, through the VPN)             |
 | `-debug`                | `WEBTOR_RELAY_DEBUG`                | off (logs every API request)                                          |
 | `-version`              |                                     | print the version and exit                                            |
 
@@ -346,7 +377,7 @@ scripts/measure.sh [magnet]             # real-swarm metadata time, seek latency
 node scripts/bench-webtorrent.mjs [MB]  # loopback throughput through WebTorrent in Chromium
 ```
 
-`internal/relay` holds the HTTP API, `internal/seedtest` a regular (TCP-only) seeder for tests and
+`internal/relay` holds the HTTP API, `internal/vpn` the optional VPN, `internal/seedtest` a regular (TCP-only) seeder for tests and
 `internal/webapp` the app served at `/` (`go:embed` of `internal/webapp/dist`). Only a placeholder
 `index.html` that links to the hosted site is committed. A release copies the built app (root
 `pnpm build` → `dist/`) into `internal/webapp/dist/` before `go build`: run

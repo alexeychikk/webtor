@@ -103,6 +103,16 @@ export async function fetchRelayMetainfo(
   }
 }
 
+/** GET a small JSON answer. Rejects with `RelayRequestError`. */
+export async function fetchRelayJson(url: string): Promise<unknown> {
+  const res = await relayGet(url, INFO_TIMEOUT_MS);
+  try {
+    return await res.json();
+  } catch {
+    throw new RelayRequestError({ kind: 'bad-response' });
+  }
+}
+
 /** "Test connection": `GET {base}/v1/info`. Rejects with `RelayRequestError`. */
 export async function fetchRelayInfo(infoUrl: string): Promise<RelayInfo> {
   const res = await relayGet(infoUrl, INFO_TIMEOUT_MS);

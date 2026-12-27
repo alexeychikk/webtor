@@ -31,7 +31,8 @@ playback: own demuxer on Mediabunny internals, relay-side video conversion with 
 design system: dark, Lucide icons, every player control inside the player, 0009 per-video watch
 state: remembered tracks and resume, 0010 HDR video: what the remux keeps, where it shows, 0011
 watch history: on the watch entry, .torrent bytes in IndexedDB, 0012 piece storage: a bounded window
-around the playhead, in memory).
+around the playhead, in memory, 0013
+optional VPN in the relay: userspace WireGuard, own token).
 
 ## Commands
 
@@ -91,11 +92,12 @@ User-data can't change after launch: the `config` tag (hash of user-data + SSH k
 when only destroy + deploy applies new settings. Shapes, fastest free first: A1.Flex
 `RELAY_OCPUS` (default 2; 1 Gbit/s per OCPU), then the 50 Mbit/s E2.1.Micro, or with
 `RELAY_ALLOW_PAID=1` the paid E4/E5.Flex (cost logged first) instead. Anything billed needs that flag.
-`--upgrade` launches a faster VM next to a slower one, moves the reserved public IP (`webtor-relay`,
+`--upgrade` launches a faster VM next to a slower one (or one of the same speed when the `config` tag
+changed, e.g. for the optional `RELAY_VPN_TOKEN`: VPN on, 51820/udp open), moves the reserved public IP (`webtor-relay`,
 keeps the URL) to it once it answers, reboots it, then terminates the old one; any failure keeps the
 old VM. A fresh VM whose setup doesn't answer in time is kept (summary printed, exit 1) and
-tagged `reserved-ip=want`: the next run moves the free reserved IP to it (`claim_reserved_ip`). Never print `RELAY_TOKEN`: output masks it as
-`<RELAY_TOKEN>`, and URLs holding it go to curl via `-K -`, not argv. Checks without credentials:
+tagged `reserved-ip=want`: the next run moves the free reserved IP to it (`claim_reserved_ip`). Never print `RELAY_TOKEN` or `RELAY_VPN_TOKEN`: output masks
+them as `<RELAY_TOKEN>`/`<RELAY_VPN_TOKEN>`, and URLs holding it go to curl via `-K -`, not argv. Checks without credentials:
 `shellcheck scripts/deploy-relay-oci.sh scripts/deploy-relay-oci/setup.sh`, `--dry-run` (stand-in
 responses; `DRY_RUN_NO_A1=1` simulates "Out of host capacity", `DRY_RUN_EXISTING_SHAPE`/`_OCPUS`
 an existing VM, `DRY_RUN_EXISTING_RESERVED=1` it holding the reserved IP, `DRY_RUN_NO_RESERVED_IP=1`
@@ -204,10 +206,13 @@ src/lib/subtitles/             subtitle sources, parsers and rendering (ADR 0004
   encoding.ts language.ts tracks.ts   BOM/UTF-8/1251/1252 decode, filename language, default rule
   mkv/                         embedded MKV/WebM subtitles: EBML reader (header, Cues, Attachments),
                                cluster scanner, embedded.ts (selector entries + scan ~30 s ahead of the playhead)
+src/lib/vpn/                   the relay's VPN (ADR 0013): vpn.ts (pure: URL, parsing, texts), vpn-client.ts,
+                               vpn-settings.svelte.ts (`webtor:vpn-token`), VpnDialog.svelte (token → config file / QR)
 src/lib/torrent/relay.ts       webtor-relay contract: URL check, endpoints, error mapping, stats merge
   relay-client.ts              fetch glue (metainfo, /v1/info, /stats, /v1/diagnostics); relay-settings.svelte.ts
   RelayDialog.svelte           settings dialog (setup steps, Test, privacy copy)
-relay/                         Go module: cmd/webtor-relay, cmd/tcp-seeder (test seeder), internal/relay
+relay/                         Go module: cmd/webtor-relay, cmd/tcp-seeder (test seeder), internal/relay,
+                               internal/vpn (optional WireGuard VPN)
 e2e/                           Playwright specs; e2e/support/fixture-server.mjs; e2e/fixtures/
 docs/decisions/                ADRs
 ```
@@ -653,5 +658,10 @@ urlList: [webseed]})`; `/stats` is polled every 2 s and merged into the peer cou
   relay's `metainfo` first. A transcode 404 "torrent not added" (relay restart, idle drop) registers
   the torrent again (magnet GET / .torrent POST) and retries once. `relay-transcode-slow` counts its
   5 s warm-up from the relay's answer, not the request (headers wait for ffmpeg's first bytes).
+- **VPN dialog (ADR 0013).** Hooks: `vpn-button` (header, only with a relay set), `vpn-dialog`, `vpn-token`,
+  `vpn-problem`, `vpn-device` (×5, `data-state` `connected|seen|never`, `aria-pressed`), `vpn-state`,
+  `vpn-download`, `vpn-qr`, `vpn-qr-image`, `vpn-forget`. A wrong token is a 404 without CORS, so
+  `vpnProblem` asks `/v1/info` (`vpn`, api 5) to name the cause. The e2e relay stack's first relay has the
+  VPN on (`VPN_TOKEN`), the `-no-transcode` one off. Never store or log a config: it holds a private key.
 - Web seeds need CORS that allows the `Range` and `Cache-Control` request headers (WebTorrent sends
   both).

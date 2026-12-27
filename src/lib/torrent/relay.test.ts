@@ -132,6 +132,7 @@ describe('relay responses', () => {
       version: '0.1.0',
       api: 1,
       transcode: off,
+      vpn: false,
     });
     const transcode = { available: true, ffmpeg: '7.0.2', maxHeight: 720, preset: 'veryfast' };
     expect(
@@ -141,7 +142,8 @@ describe('relay responses', () => {
         api: 2,
         transcode: { ...transcode, maxTranscodes: 1 },
       }),
-    ).toEqual({ name: 'webtor-relay', version: '0.2.0', api: 2, transcode });
+    ).toEqual({ name: 'webtor-relay', version: '0.2.0', api: 2, transcode, vpn: false });
+    expect(parseRelayInfo({ name: 'webtor-relay', api: 5, vpn: true })?.vpn).toBe(true);
     expect(
       parseRelayInfo({ name: 'webtor-relay', api: 2, transcode: { ...off, ffmpeg: 'x' } })
         ?.transcode,

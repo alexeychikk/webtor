@@ -7,8 +7,9 @@
 //   tcp-seeder   the same for the e2e/fixtures/multi-file directory (a multi-file torrent)
 //   tcp-seeder   the same for the e2e/fixtures/resume directory (movie.mkv, 40 s: seek stress)
 //   webtor-relay http://127.0.0.1:7882/<RELAY_TOKEN>, no DHT, no default trackers; it converts
-//                video when it finds ffmpeg (WEBTOR_RELAY_FFMPEG or PATH, ADR 0007)
-//   webtor-relay http://127.0.0.1:7883/<RELAY_TOKEN>, the same with -no-transcode
+//                video when it finds ffmpeg (WEBTOR_RELAY_FFMPEG or PATH, ADR 0007); its VPN is on
+//                (VPN_TOKEN, a free UDP port, ADR 0013)
+//   webtor-relay http://127.0.0.1:7883/<RELAY_TOKEN>, the same with -no-transcode, no VPN
 //   http://127.0.0.1:9100/magnet                   the sample.mkv seeder's magnet
 //   http://127.0.0.1:9100/avi-magnet               the avi-xvid-ac3.avi seeder's magnet
 //   http://127.0.0.1:9100/multi-file-magnet        the multi-file seeder's magnet
@@ -42,6 +43,7 @@ export const STACK_PORT = 9100;
 export const RELAY_ADDR = '127.0.0.1:7882';
 export const NO_TRANSCODE_RELAY_ADDR = '127.0.0.1:7883';
 export const RELAY_TOKEN = 'e2e-relay-token';
+export const VPN_TOKEN = 'e2e-vpn-token-0123456789abcdef';
 const HOST = '127.0.0.1';
 const RELAY_DIR = resolve(import.meta.dirname, '../../relay');
 const FIXTURES = resolve(import.meta.dirname, '../fixtures');
@@ -117,7 +119,7 @@ const resumeMagnet = await seed('resume');
 const perfMagnet = existsSync(join(FIXTURES, 'perf-1080p.mkv'))
   ? await seed('perf-1080p.mkv', '-piece-length', String(1 << 20))
   : null;
-const relayUrl = await relay(RELAY_ADDR, 'relay');
+const relayUrl = await relay(RELAY_ADDR, 'relay', '-vpn-token', VPN_TOKEN, '-vpn-port', '0');
 const noTranscodeRelayUrl = await relay(
   NO_TRANSCODE_RELAY_ADDR,
   'relay-no-transcode',

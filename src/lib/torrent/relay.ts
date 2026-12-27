@@ -37,8 +37,9 @@ export function checkRelayUrl(input: string, pageProtocol: string): RelayUrlChec
 
 export interface RelayEndpoints {
   /**
-   * `GET` → `{name: 'webtor-relay', version, api: 4, uploadLimit, transcode: {available, ffmpeg, …}}`
-   * (`uploadLimit` since api 3: bytes/s to peers, 0 = unlimited, -1 = no upload).
+   * `GET` → `{name: 'webtor-relay', version, api: 5, uploadLimit, vpn, transcode: {available, ffmpeg, …}}`
+   * (`uploadLimit` since api 3: bytes/s to peers, 0 = unlimited, -1 = no upload; `vpn` since
+   * api 5: is the relay's VPN on, `src/lib/vpn/vpn.ts`).
    */
   info: string;
   /**
@@ -234,6 +235,8 @@ export interface RelayInfo {
   api: number;
   /** Relays before api 2 have no video conversion: `available: false`. */
   transcode: RelayTranscodeInfo;
+  /** The relay's VPN is on (ADR 0013); `false` for relays before api 5, which have none. */
+  vpn: boolean;
 }
 
 const NO_TRANSCODE: RelayTranscodeInfo = { available: false, ffmpeg: '', maxHeight: 0, preset: '' };
@@ -241,13 +244,14 @@ const NO_TRANSCODE: RelayTranscodeInfo = { available: false, ffmpeg: '', maxHeig
 /** Validates `GET /v1/info`; `null` when the body isn't a webtor-relay's. */
 export function parseRelayInfo(json: unknown): RelayInfo | null {
   if (typeof json !== 'object' || json === null) return null;
-  const { name, version, api, transcode } = json as Record<string, unknown>;
+  const { name, version, api, transcode, vpn } = json as Record<string, unknown>;
   if (name !== 'webtor-relay' || typeof api !== 'number') return null;
   return {
     name,
     version: typeof version === 'string' ? version : '?',
     api,
     transcode: parseTranscodeInfo(transcode),
+    vpn: vpn === true,
   };
 }
 
