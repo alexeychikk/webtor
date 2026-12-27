@@ -75,6 +75,45 @@ case_ "fresh deploy, 200 GB used, RELAY_ALLOW_PAID=1: proceeds, cost logged"
 run 0 --deploy -- DRY_RUN_USED_GB=150,50 RELAY_ALLOW_PAID=1
 has "50 GB over the 200 GB Always Free storage. That part is billed: about \$2.12 a month"
 
+VPN=dry-run-vpn-token-0123456789abcdefghijklmno
+case_ "fresh deploy with RELAY_VPN_TOKEN: UDP port open, settings on the VM, token masked"
+run 0 --deploy -- RELAY_VPN_TOKEN=$VPN
+has '"udpOptions":{"destinationPortRange":{"min":51820,"max":51820}}'
+has "      RELAY_VPN_PORT=51820"
+has "      WEBTOR_RELAY_VPN_TOKEN=<RELAY_VPN_TOKEN>"
+has "VPN: on (UDP 51820)"
+lacks "$VPN"
+
+case_ "fresh deploy without it: no VPN port, no VPN settings"
+run 0 --deploy
+lacks '"min":51820'
+lacks "WEBTOR_RELAY_VPN_TOKEN="
+lacks "VPN: on"
+
+case_ "RELAY_VPN_TOKEN equal to RELAY_TOKEN, or too short: refused"
+run 1 --deploy -- RELAY_TOKEN=$VPN RELAY_VPN_TOKEN=$VPN
+has "error: RELAY_VPN_TOKEN must differ from RELAY_TOKEN"
+run 1 --deploy -- RELAY_VPN_TOKEN=short
+has "error: RELAY_VPN_TOKEN must be at least 32 characters"
+
+case_ "deploy, same speed but other settings: keeps the VM and points at upgrade"
+run 0 --deploy -- DRY_RUN_EXISTING_SHAPE=VM.Standard.A1.Flex DRY_RUN_EXISTING_OCPUS=2 RELAY_VPN_TOKEN=$VPN
+has "instance: run deploy with upgrade (or destroy, then deploy) to apply them."
+lacks "compute instance launch"
+
+case_ "upgrade, same speed but other settings: new VM takes over the reserved IP, then the old one goes"
+run 0 --deploy --upgrade -- DRY_RUN_EXISTING_SHAPE=VM.Standard.A1.Flex DRY_RUN_EXISTING_OCPUS=2 DRY_RUN_EXISTING_RESERVED=1 RELAY_VPN_TOKEN=$VPN
+has "Upgrade: the VM's setup or tokens changed since it was created"
+has "compute instance launch"
+has "Moving the reserved public IP"
+has "Old VM terminated."
+lacks "The relay URL CHANGED"
+
+case_ "the same without A1 capacity: no slower VM, the old one keeps running"
+run 1 --deploy --upgrade -- DRY_RUN_EXISTING_SHAPE=VM.Standard.A1.Flex DRY_RUN_EXISTING_OCPUS=2 DRY_RUN_NO_A1=1 RELAY_VPN_TOKEN=$VPN
+has "The current relay VM keeps running unchanged."
+lacks "compute instance terminate"
+
 case_ "destroy: the instance terminates (own polling, no CLI wait), then the network goes"
 run 0 --destroy
 has "+ oci compute instance terminate --instance-id ocid1.instance.oc1.dryrun-existing --preserve-boot-volume false --force"

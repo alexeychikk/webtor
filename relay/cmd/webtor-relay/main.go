@@ -25,6 +25,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/alexeychikk/webtor/relay/internal/relay"
+	"github.com/alexeychikk/webtor/relay/internal/vpn"
 	"github.com/alexeychikk/webtor/relay/internal/webapp"
 )
 
@@ -77,6 +78,9 @@ func run() error {
 	maxTranscodes := flag.Int("max-transcodes", envInt("WEBTOR_RELAY_MAX_TRANSCODES", relay.DefaultMaxTranscodes), "video conversions at once; one more (another file) gets HTTP 429")
 	transcodePreset := flag.String("transcode-preset", envOr("WEBTOR_RELAY_TRANSCODE_PRESET", relay.DefaultTranscodePreset), "libx264 preset: "+strings.Join(relay.X264Presets, ", "))
 	transcodeMaxHeight := flag.Int("transcode-max-height", envInt("WEBTOR_RELAY_TRANSCODE_MAX_HEIGHT", relay.DefaultTranscodeMaxHeight), "scale converted video down to this height (never up)")
+	vpnToken := flag.String("vpn-token", os.Getenv("WEBTOR_RELAY_VPN_TOKEN"), "turns on the VPN (WireGuard) and is its secret; at least "+strconv.Itoa(vpn.MinTokenLength)+" characters, not the relay token")
+	vpnPort := flag.Int("vpn-port", envInt("WEBTOR_RELAY_VPN_PORT", vpn.DefaultPort), "UDP port of the VPN")
+	vpnDNS := flag.String("vpn-dns", envOr("WEBTOR_RELAY_VPN_DNS", vpn.DefaultDNS), "DNS servers for VPN devices, reached through the VPN")
 	debug := flag.Bool("debug", envBool("WEBTOR_RELAY_DEBUG"), "log every API request (never the token)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
@@ -166,6 +170,19 @@ func run() error {
 	if !*noDefaultTrackers {
 		opts.ExtraTrackers = defaultTrackers
 	}
+	vpnState := "off (no -vpn-token)"
+	if *vpnToken != "" {
+		if err := vpn.CheckToken(*vpnToken, tok); err != nil {
+			return err
+		}
+		v, err := vpn.Start(vpn.Options{Token: *vpnToken, Port: *vpnPort, DNS: *vpnDNS, PublicURL: *publicURL, Logger: logger})
+		if err != nil {
+			return err
+		}
+		defer v.Close()
+		opts.VPN, opts.VPNToken = v.Handler(), *vpnToken
+		vpnState = fmt.Sprintf("on (WireGuard, UDP port %d)", v.Port())
+	}
 	srv, err := relay.New(cl, opts)
 	if err != nil {
 		return err
@@ -180,6 +197,7 @@ func run() error {
 	fmt.Printf("webtor-relay %s\n\nOpen:       %s\nRelay URL:  %s  (paste into the app's relay setting)\nOr open:    %s\n\n",
 		relay.Version, links.Open, links.Relay, links.Hosted)
 	fmt.Println("Video conversion:", conversion)
+	fmt.Println("VPN:", vpnState)
 	fmt.Println("Peers see this machine's IP address. Keep the relay URL secret: it is the password.")
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

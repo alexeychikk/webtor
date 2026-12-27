@@ -75,6 +75,10 @@ type Options struct {
 	DataDir string
 	// Transcode configures video conversion; its FFmpeg path turns it on.
 	Transcode TranscodeOptions
+	// VPN, when set, serves the optional VPN's API under /{VPNToken}/ (internal/vpn, ADR 0013). The
+	// relay token doesn't open it, and the VPN token opens nothing else.
+	VPN      http.Handler
+	VPNToken string
 	// App, when set, is served at "/" (the embedded web app).
 	App    fs.FS
 	Logger *slog.Logger
@@ -130,6 +134,9 @@ var errClosed = errors.New("relay is shutting down")
 func New(cl *torrent.Client, opts Options) (*Server, error) {
 	if len(opts.Token) < 8 || strings.ContainsAny(opts.Token, "/?#%") {
 		return nil, errors.New("relay: token must be at least 8 characters, without / ? # %")
+	}
+	if opts.VPN != nil && (opts.VPNToken == "" || opts.VPNToken == opts.Token) {
+		return nil, errors.New("relay: the VPN needs its own token")
 	}
 	if opts.MaxTorrents <= 0 {
 		opts.MaxTorrents = DefaultMaxTorrents
@@ -236,18 +243,35 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/torrents/{ih}/transcode/{fileIndex}", s.handleTranscode)
 	api := cors(s.logRequests(mux))
 	app := appHandler(s.opts.App)
-	prefix := "/" + s.opts.Token
+	var vpn http.Handler
+	if s.opts.VPN != nil {
+		vpn = cors(s.logRequests(s.opts.VPN))
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if seg, rest, ok := splitFirstSegment(r.URL.Path); ok &&
-			subtle.ConstantTimeCompare([]byte(seg), []byte(s.opts.Token)) == 1 {
-			r2 := r.Clone(r.Context())
-			r2.URL.Path = rest
-			r2.URL.RawPath = strings.TrimPrefix(r.URL.RawPath, prefix)
-			api.ServeHTTP(w, r2)
-			return
+		if seg, rest, ok := splitFirstSegment(r.URL.Path); ok {
+			if tokenIs(seg, s.opts.Token) {
+				api.ServeHTTP(w, withoutToken(r, seg, rest))
+				return
+			}
+			if vpn != nil && tokenIs(seg, s.opts.VPNToken) {
+				vpn.ServeHTTP(w, withoutToken(r, seg, rest))
+				return
+			}
 		}
 		app.ServeHTTP(w, r)
 	})
+}
+
+func tokenIs(seg, token string) bool {
+	return subtle.ConstantTimeCompare([]byte(seg), []byte(token)) == 1
+}
+
+// withoutToken is r with the token's path segment gone, so no route or log line sees it.
+func withoutToken(r *http.Request, token, rest string) *http.Request {
+	r2 := r.Clone(r.Context())
+	r2.URL.Path = rest
+	r2.URL.RawPath = strings.TrimPrefix(r.URL.RawPath, "/"+token)
+	return r2
 }
 
 // splitFirstSegment splits "/seg/rest" into "seg" and "/rest"; ok is false without a second slash.
@@ -357,8 +381,9 @@ func (w *statusWriter) WriteHeader(code int) {
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // APIVersion is /v1/info's "api": 2 added .../transcode/{fileIndex} and the "transcode" object; 3
-// added the rates to .../stats and "uploadLimit"; 4 added GET /v1/diagnostics.
-const APIVersion = 4
+// added the rates to .../stats and "uploadLimit"; 4 added GET /v1/diagnostics; 5 added
+// "vpn" (is the VPN on; its own API is under the VPN token).
+const APIVersion = 5
 
 // TranscodeInfo is /v1/info's "transcode" object.
 type TranscodeInfo struct {
@@ -377,6 +402,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, _ *http.Request) {
 			Available: t.FFmpeg != "", FFmpeg: t.FFmpegVersion, MaxHeight: t.MaxHeight, Preset: t.Preset,
 			MaxTranscodes: t.MaxJobs,
 		},
+		"vpn": s.opts.VPN != nil,
 	})
 }
 

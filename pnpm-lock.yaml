@@ -184,6 +184,9 @@ importers:
       mediabunny:
         specifier: 1.61.6
         version: 1.61.6
+      uqr:
+        specifier: 0.1.3
+        version: 0.1.3
       webtorrent:
         specifier: 3.0.21
         version: 3.0.21(bare-url@2.5.5)
@@ -1308,6 +1311,9 @@ packages:
 
   unordered-set@2.0.1:
     resolution: {integrity: sha512-eUmNTPzdx+q/WvOHW0bgGYLWvWHNT3PTKEQLg0MAQhc0AHASHVHoP/9YytYd4RBVariqno/mEUhVZN98CmD7bg==}
+
+  uqr@0.1.3:
+    resolution: {integrity: sha512-0rjE8iEJe4YmT9TOhwsZtqCMRLc5DXZUI2UEYUUg63ikBkqqE5EYWaI0etFe/5KUcmcYwLih2RND1kq+hrUJXA==}
 
   ut_metadata@5.0.1:
     resolution: {integrity: sha512-V+6jKXXvkH8YQDFeSpvjSkn7Yiz7Juz3LhIkA1QhxuvOjhrqwlZKJfRMOjVSEW/mPa9Bpk4hvFOCim98tzR04w==}
@@ -2561,6 +2567,8 @@ snapshots:
 
   unordered-set@2.0.1:
     optional: true
+
+  uqr@0.1.3: {}
 
   ut_metadata@5.0.1:
     dependencies:

@@ -4,7 +4,8 @@
 # Idempotent: opens the firewall ports, caps the journal, works out the host name, writes the Caddyfile and the relay's
 # public URL, sets video conversion for this VM's size, and installs the latest webtor-relay release
 # (checked against SHA256SUMS).
-# Reads /etc/webtor-relay/deploy.conf: RELAY_REPO (owner/name), RELAY_HOST (empty = <ip>.sslip.io).
+# Reads /etc/webtor-relay/deploy.conf: RELAY_REPO (owner/name), RELAY_HOST (empty = <ip>.sslip.io),
+# RELAY_VPN_PORT (UDP port of the relay's VPN, empty = no VPN).
 set -euo pipefail
 
 CONF_DIR=/etc/webtor-relay
@@ -12,6 +13,7 @@ BIN=/usr/local/bin/webtor-relay
 RELAY_USER=webtor-relay
 RELAY_REPO=alexeychikk/webtor
 RELAY_HOST=
+RELAY_VPN_PORT=
 # shellcheck source=/dev/null
 . "$CONF_DIR/deploy.conf"
 
@@ -20,7 +22,7 @@ log() { printf 'webtor-relay-setup: %s\n' "$*"; }
 # Oracle's Ubuntu images REJECT everything but SSH in iptables, independent of the security list.
 open_ports() {
   local spec proto port
-  for spec in tcp:80 tcp:443 tcp:42069 udp:42069; do
+  for spec in tcp:80 tcp:443 tcp:42069 udp:42069 ${RELAY_VPN_PORT:+"udp:$RELAY_VPN_PORT"}; do
     proto=${spec%%:*} port=${spec##*:}
     if ! iptables -C INPUT -p "$proto" --dport "$port" -m conntrack --ctstate NEW -j ACCEPT 2>/dev/null; then
       iptables -I INPUT 1 -p "$proto" --dport "$port" -m conntrack --ctstate NEW -j ACCEPT

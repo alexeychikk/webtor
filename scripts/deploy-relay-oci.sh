@@ -15,13 +15,16 @@
 # Usage: scripts/deploy-relay-oci.sh [--deploy [--upgrade] | --destroy] [--dry-run]
 #        scripts/deploy-relay-oci.sh --print-cloud-init      # rendered user-data, token masked
 #   --upgrade   replace an existing VM that is slower than what the settings launch now (the Micro,
-#               or an A1 with fewer OCPUs): the new VM starts next to it, takes over its address once
-#               it answers, and only then is the old one terminated.
+#               or an A1 with fewer OCPUs), or whose setup or tokens changed since it was created: the
+#               new VM starts next to it, takes over its address once it answers, and only then is the
+#               old one terminated.
 #
 # Environment (the workflow .github/workflows/deploy-relay-oci.yml maps repo secrets of these names):
 #   OCI_TENANCY_OCID OCI_USER_OCID OCI_FINGERPRINT OCI_REGION   API signing key details (required)
 #   OCI_PRIVATE_KEY        PEM of the API signing key, e.g. "$(cat ~/Downloads/key.pem)" (required)
 #   RELAY_TOKEN            relay password, >= 32 chars of A-Z a-z 0-9 . _ ~ - (required for deploy)
+#   RELAY_VPN_TOKEN        turns on the relay's VPN (WireGuard, 51820/udp) and is its secret; same rules
+#                          as RELAY_TOKEN, but another value (default: no VPN)
 #   OCI_COMPARTMENT_OCID   compartment for everything (default: the tenancy's root compartment)
 #   OCI_SSH_PUBLIC_KEY     authorize this key for ssh ubuntu@<ip> and open 22/tcp (default: no SSH)
 #   RELAY_HOST             your own DNS name (A record → the VM's IP) instead of <ip>.sslip.io
@@ -33,8 +36,8 @@
 #   TERMINATE_WAIT_SECONDS how long to wait for a terminated VM to be gone (default 1200; past it,
 #                          destroy stops and says so: the termination goes on at Oracle)
 # --dry-run needs none of them: it prints the OCI calls it would make (with stand-in responses, as if
-# nothing existed yet) and the rendered cloud-init. The token is never printed: output shows
-# <RELAY_TOKEN> instead. Dry-run knobs: DRY_RUN_NO_A1=1 simulates "Out of host capacity" for the A1
+# nothing existed yet) and the rendered cloud-init. The tokens are never printed: output shows
+# <RELAY_TOKEN> and <RELAY_VPN_TOKEN> instead. Dry-run knobs: DRY_RUN_NO_A1=1 simulates "Out of host capacity" for the A1
 # shape, DRY_RUN_NOT_HOME=1 a region that isn't the home region, DRY_RUN_USED_GB=<n>[,<n>...]
 # volumes of these sizes that aren't attached to anything (a boot volume, then block volumes) next
 # to the existing VM's own 50 GB boot volume, DRY_RUN_EXISTING_SHAPE=<shape> (and DRY_RUN_EXISTING_OCPUS=<n>) an existing
@@ -56,6 +59,7 @@ TAGS='{"managed-by":"webtor-relay"}'
 FILES=scripts/deploy-relay-oci
 VCN_CIDR=10.0.0.0/16
 SUBNET_CIDR=10.0.0.0/24
+VPN_PORT=51820
 A1_SHAPE=VM.Standard.A1.Flex
 A1_MEMORY_PER_OCPU_GB=6
 MICRO_SHAPE=VM.Standard.E2.1.Micro
@@ -124,6 +128,9 @@ mask() {
   if [[ -n ${RELAY_TOKEN:-} ]]; then
     s=${s//"$RELAY_TOKEN"/<RELAY_TOKEN>}
   fi
+  if [[ -n ${RELAY_VPN_TOKEN:-} ]]; then
+    s=${s//"$RELAY_VPN_TOKEN"/<RELAY_VPN_TOKEN>}
+  fi
   printf '%s\n' "$s"
 }
 
@@ -156,6 +163,7 @@ check_inputs() {
   COMPARTMENT=${OCI_COMPARTMENT_OCID:-$OCI_TENANCY_OCID}
   RELAY_REPO=${RELAY_REPO:-alexeychikk/webtor}
   RELAY_HOST=${RELAY_HOST:-}
+  RELAY_VPN_TOKEN=${RELAY_VPN_TOKEN:-}
   RELAY_WAIT_SECONDS=${RELAY_WAIT_SECONDS:-900}
   OCI_SSH_PUBLIC_KEY=${OCI_SSH_PUBLIC_KEY:-}
   RELAY_OCPUS=${RELAY_OCPUS:-2}
@@ -168,6 +176,11 @@ check_inputs() {
   [[ $OCI_FINGERPRINT =~ ^([0-9a-f]{2}:){15}[0-9a-f]{2}$ ]] || die "OCI_FINGERPRINT must look like 12:ab:…:ef (16 hex pairs)"
   if [[ $action != destroy ]] && [[ ! $RELAY_TOKEN =~ ^[A-Za-z0-9._~-]{32,}$ ]]; then
     die "RELAY_TOKEN must be at least 32 characters of A-Z a-z 0-9 . _ ~ - (e.g. openssl rand -hex 24)"
+  fi
+  if [[ $action != destroy && -n $RELAY_VPN_TOKEN ]]; then
+    [[ $RELAY_VPN_TOKEN =~ ^[A-Za-z0-9._~-]{32,}$ ]] ||
+      die "RELAY_VPN_TOKEN must be at least 32 characters of A-Z a-z 0-9 . _ ~ - (e.g. openssl rand -hex 24)"
+    [[ $RELAY_VPN_TOKEN != "$RELAY_TOKEN" ]] || die "RELAY_VPN_TOKEN must differ from RELAY_TOKEN"
   fi
   if [[ -n $RELAY_HOST ]] && [[ ! $RELAY_HOST =~ ^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]$ ]]; then
     die "RELAY_HOST must be a lower-case DNS name like relay.example.com"
@@ -208,11 +221,14 @@ write_files:
     permissions: "0644"
     content: |
       RELAY_REPO=$RELAY_REPO
-      RELAY_HOST=$RELAY_HOST
+      RELAY_HOST=$RELAY_HOST${RELAY_VPN_TOKEN:+
+      RELAY_VPN_PORT=$VPN_PORT}
   - path: /etc/webtor-relay/token.env
     permissions: "0600"
     content: |
-      WEBTOR_RELAY_TOKEN=$RELAY_TOKEN
+      WEBTOR_RELAY_TOKEN=$RELAY_TOKEN${RELAY_VPN_TOKEN:+
+      WEBTOR_RELAY_VPN_TOKEN=$RELAY_VPN_TOKEN
+      WEBTOR_RELAY_VPN_PORT=$VPN_PORT}
   - path: /usr/local/sbin/webtor-relay-setup
     permissions: "0755"
     content: |
@@ -605,17 +621,22 @@ ensure_network() {
 }
 
 # 80/443 for Caddy (Let's Encrypt needs 80), 42069 TCP+UDP for BitTorrent peers, ICMP 3/4 for path
-# MTU discovery (OCI's default), 22 only with an SSH key.
+# MTU discovery (OCI's default), 22 only with an SSH key, the VPN's UDP port only with its token.
 ingress_rules() {
   local tcp_ports=(80 443 42069)
   if [[ -n $OCI_SSH_PUBLIC_KEY ]]; then
     tcp_ports+=(22)
   fi
-  local rules=() p
+  local rules=() p udp_ports=(42069)
+  if [[ -n $RELAY_VPN_TOKEN ]]; then
+    udp_ports+=("$VPN_PORT")
+  fi
   for p in "${tcp_ports[@]}"; do
     rules+=("{\"source\":\"0.0.0.0/0\",\"protocol\":\"6\",\"isStateless\":false,\"tcpOptions\":{\"destinationPortRange\":{\"min\":$p,\"max\":$p}}}")
   done
-  rules+=('{"source":"0.0.0.0/0","protocol":"17","isStateless":false,"udpOptions":{"destinationPortRange":{"min":42069,"max":42069}}}')
+  for p in "${udp_ports[@]}"; do
+    rules+=("{\"source\":\"0.0.0.0/0\",\"protocol\":\"17\",\"isStateless\":false,\"udpOptions\":{\"destinationPortRange\":{\"min\":$p,\"max\":$p}}}")
+  done
   rules+=('{"source":"0.0.0.0/0","protocol":"1","isStateless":false,"icmpOptions":{"type":3,"code":4}}')
   local IFS=,
   printf '[%s]\n' "${rules[*]}"
@@ -1039,8 +1060,8 @@ check_free_storage() {
   die "$what, $over GB over the $FREE_STORAGE_GB GB Always Free storage, which is billed (about \$$cost a month). $fix, or set RELAY_ALLOW_PAID=1 to accept the cost."
 }
 
-# launch_instance <user-data> <config tag> [<VM it replaces> <its Mbit/s>]: launches the first
-# candidate shape that is faster than the VM it replaces, offered in the region, free (or
+# launch_instance <user-data> <config tag> [<VM it replaces> <Mbit/s to beat>]: launches the first
+# candidate shape that is faster than the given Mbit/s, offered in the region, free (or
 # RELAY_ALLOW_PAID=1), and has capacity in some availability domain. Sets INSTANCE_ID, LAUNCHED.
 launch_instance() {
   local user_data=$1 config_tag=$2 old=${3:-} min_mbps=${4:-0} tags shape ocpus mem mbps paid image image_name
@@ -1063,7 +1084,7 @@ launch_instance() {
     paid=0
     mbps=$(mbps_of "$shape" "$ocpus")
     if ((mbps <= min_mbps)); then
-      log "Skipping $shape: $(rate "$mbps") is not faster than the VM it would replace."
+      log "Skipping $shape: $(rate "$mbps") is not fast enough to replace the current VM."
       continue
     fi
     if ! grep -qxF "$shape" <<<"$offered"; then
@@ -1138,7 +1159,7 @@ launch_instance() {
     paid_hint=", or allow a paid 1 Gbit/s shape with RELAY_ALLOW_PAID=1 (the workflow's allow_paid)"
   fi
   if [[ -n $old ]]; then
-    die "no faster shape could be launched in $OCI_REGION right now. The current relay VM keeps running unchanged. Oracle frees capacity over time: run the upgrade again later$paid_hint."
+    die "no VM to replace it could be launched in $OCI_REGION right now. The current relay VM keeps running unchanged. Oracle frees capacity over time: run the upgrade again later$paid_hint."
   fi
   die "no capacity for a relay VM in any availability domain of $OCI_REGION right now. Oracle frees capacity over time: run the deploy again later (the network is kept, a re-run only retries the instance)$paid_hint."
 }
@@ -1360,7 +1381,7 @@ check_home_region() {
   log "Region: $OCI_REGION (home region)"
 }
 
-# bring_up [<old VM id> <its Mbit/s> <its public IP>]: launches a new VM and makes it the relay. It
+# bring_up [<old VM id> <Mbit/s to beat> <its public IP>]: launches a new VM and makes it the relay. It
 # first answers on the address it launched with; then (when the account has a reserved public IP) it
 # takes over the reserved one and reboots, so its setup serves that. With an old VM, the old one is
 # terminated only once the new one answers; until then any failure (abandon, or a die: the EXIT trap)
@@ -1509,23 +1530,31 @@ deploy() {
     OLD_DESC=$(describe "$shape" "$ocpus" "$mem")
     [[ $old_mbps != 0 ]] || OLD_DESC="$shape"
     log "Instance: found $OLD_ID ($OLD_DESC)"
-    if ((old_mbps > 0 && old_mbps < best_mbps)); then
-      if ((upgrade)); then
+    # The upgrade must beat this: the old VM's speed, or just under it when only the setup changed.
+    local beat=$old_mbps replace=0
+    if ((upgrade)); then
+      if ((old_mbps > 0 && old_mbps < best_mbps)); then
+        replace=1
         log "Upgrade: replacing it with a faster VM (up to $(rate "$best_mbps"): $A1_SHAPE with $A1_OCPUS OCPUs$( ((RELAY_ALLOW_PAID)) && printf ', else a paid 1 Gbit/s shape'))."
-        old_ip=$(public_ip_of "$OLD_ID")
-        old_host=$(relay_host "$old_ip")
-        upgraded=1
-        bring_up "$OLD_ID" "$old_mbps" "$old_ip"
-        ready=$UP
-        if ((!ready)); then
-          die "the upgrade did not finish; the old relay keeps serving at https://$old_host/. Run it again later."
-        fi
-      else
-        log "Upgrade available: deploy --upgrade (the workflow's \"upgrade\" box) replaces this $(rate "$old_mbps")"
-        log "VM with $A1_SHAPE, $A1_OCPUS OCPUs ($(rate "$best_mbps")) without downtime: the new VM"
-        log "starts next to it and takes over once it answers. The relay URL changes once, unless this VM"
-        log "already has the reserved public IP $NAME; later upgrades keep it."
+      elif [[ $tag != "$CONFIG_TAG" ]] && ((old_mbps == best_mbps)); then
+        replace=1 beat=$((old_mbps - 1))
+        log "Upgrade: the VM's setup or tokens changed since it was created: replacing it with a new VM of the same speed."
       fi
+    fi
+    if ((replace)); then
+      old_ip=$(public_ip_of "$OLD_ID")
+      old_host=$(relay_host "$old_ip")
+      upgraded=1
+      bring_up "$OLD_ID" "$beat" "$old_ip"
+      ready=$UP
+      if ((!ready)); then
+        die "the upgrade did not finish; the old relay keeps serving at https://$old_host/. Run it again later."
+      fi
+    elif ((old_mbps > 0 && old_mbps < best_mbps)); then
+      log "Upgrade available: deploy --upgrade (the workflow's \"upgrade\" box) replaces this $(rate "$old_mbps")"
+      log "VM with $A1_SHAPE, $A1_OCPUS OCPUs ($(rate "$best_mbps")) without downtime: the new VM"
+      log "starts next to it and takes over once it answers. The relay URL changes once, unless this VM"
+      log "already has the reserved public IP $NAME; later upgrades keep it."
     elif ((upgrade)); then
       log "Nothing to upgrade: this VM is not slower than what the settings launch ($(rate "$best_mbps"))."
     fi
@@ -1533,9 +1562,9 @@ deploy() {
       INSTANCE_ID=$OLD_ID
       log "Instance: reusing $INSTANCE_ID"
       if [[ $tag != "$CONFIG_TAG" ]]; then
-        log "Note: RELAY_TOKEN, RELAY_HOST, OCI_SSH_PUBLIC_KEY or the VM setup (e.g. ffmpeg for video"
-        log "conversion) changed since this instance was created. Those apply only to a new instance:"
-        log "run destroy, then deploy, to apply them."
+        log "Note: RELAY_TOKEN, RELAY_VPN_TOKEN, RELAY_HOST, OCI_SSH_PUBLIC_KEY or the VM setup (e.g. ffmpeg"
+        log "for video conversion) changed since this instance was created. Those apply only to a new"
+        log "instance: run deploy with upgrade (or destroy, then deploy) to apply them."
       fi
       local ip
       ip=$(public_ip_of "$INSTANCE_ID")
@@ -1591,7 +1620,8 @@ Host:      $HOST${LAUNCHED:+
 VM:        $LAUNCHED}
 Relay URL: https://$HOST/<your RELAY_TOKEN>
 Open https://$HOST/ (the app, served by the relay) or the hosted app, and paste the relay URL
-into its relay setting (the "Relay" button).$changed
+into its relay setting (the "Relay" button).${RELAY_VPN_TOKEN:+
+VPN: on (UDP $VPN_PORT). The VPN button in the app (next to the relay button) asks for RELAY_VPN_TOKEN.}$changed
 EOF
   )
   printf '\n%s\n' "$summary"
